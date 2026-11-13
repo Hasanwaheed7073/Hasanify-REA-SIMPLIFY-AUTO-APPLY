@@ -115,6 +115,7 @@
      * Iterable (not a WeakMap) because we use it to compute repeated-section indexes.
      */
     registry: new Map(),
+    userEdited: new WeakSet(), // fields the user typed in / cleared themselves: never auto-refilled
     filledEver: new Set(), // every element ever filled on this page (multi-step total)
     uploads: new Map(),    // Element -> upload entry (resume / cover letter fields)
     learn: new Map(),      // Element -> learning entry (fields watched for user answers)
@@ -1547,6 +1548,18 @@
     if (target && !target.closest('[aria-hidden="true"]')) target.setAttribute('data-hasanify', status);
   }
 
+  function unmark(field) {
+    const target = field.kind === 'radio' || field.kind === 'checkbox-group' ? field.container ?? field.el : field.el;
+    target?.removeAttribute?.('data-hasanify');
+  }
+
+  /** Did the user edit this field themselves (typed, deleted, pasted…)? */
+  function isUserEdited(field) {
+    const els = [field.el, ...(field.members ?? [])];
+    if (field.container) els.push(...field.container.querySelectorAll('input, textarea, [contenteditable]'));
+    return els.some((el) => el && state.userEdited.has(el));
+  }
+
   // ═════════════════════════════════════════════════════════════════════════
   // 8. Orchestration
   // ═════════════════════════════════════════════════════════════════════════
@@ -1793,6 +1806,8 @@
       // Uploaders replace their input; single checkboxes may be left unticked on purpose.
       if (info.field.kind === 'file' || info.field.kind === 'checkbox') continue;
       if (!hasExistingValue(info.field)) {
+        // The user cleared it on purpose: respect that instead of pasting it back.
+        if (isUserEdited(info.field)) { info.status = 'skipped-user'; unmark(info.field); continue; }
         info.status = 'failed';
         info.retries = (info.retries ?? 0) + 1;
         reverted++;
@@ -2746,6 +2761,15 @@
   });
 
   trackFocus();
+  // Real user edits (typing, deleting, paste, cut, drop) mark a field as theirs,
+  // so the page-reverted retry in verifyFilled never re-fills what they cleared.
+  for (const type of ['input', 'keydown', 'paste', 'cut', 'drop']) {
+    document.addEventListener(type, (e) => {
+      if (!e.isTrusted || state.filling) return;
+      const t = e.composedPath?.()[0] ?? e.target;
+      if (t instanceof Element) state.userEdited.add(t);
+    }, true);
+  }
   // Learning: typing/clicking marks a field as user-touched; change/blur/click harvests answers.
   for (const type of ['input', 'keydown', 'change', 'click', 'focusout']) {
     document.addEventListener(type, (e) => {
