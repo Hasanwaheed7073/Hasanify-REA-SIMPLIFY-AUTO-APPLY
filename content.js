@@ -116,6 +116,8 @@
      */
     registry: new Map(),
     userEdited: new WeakSet(), // fields the user typed in / cleared themselves: never auto-refilled
+    userEditedKeys: new Set(), // same, by stable identity: survives the page re-rendering the input
+    fillingField: null,    // the field we are writing into right now (its events are ours, not the user's)
     filledEver: new Set(), // every element ever filled on this page (multi-step total)
     uploads: new Map(),    // Element -> upload entry (resume / cover letter fields)
     learn: new Map(),      // Element -> learning entry (fields watched for user answers)
@@ -1553,11 +1555,41 @@
     target?.removeAttribute?.('data-hasanify');
   }
 
-  /** Did the user edit this field themselves (typed, deleted, pasted…)? */
-  function isUserEdited(field) {
+  /**
+   * Stable key for "this question on this page". React/Workday often replace
+   * the <input> node after an edit; the new node must still count as edited.
+   * Only id/name are specific enough — automation ids repeat across sections.
+   */
+  function userEditKey(el) {
+    if (!el?.getAttribute || !(el.id || el.getAttribute('name'))) return null;
+    return `${location.pathname}|${identityOf(el)}`;
+  }
+
+  function fieldEls(field) {
     const els = [field.el, ...(field.members ?? [])];
-    if (field.container) els.push(...field.container.querySelectorAll('input, textarea, [contenteditable]'));
-    return els.some((el) => el && state.userEdited.has(el));
+    if (field.container) els.push(...field.container.querySelectorAll('input, textarea, select, [contenteditable]'));
+    return els.filter(Boolean);
+  }
+
+  /** Did the user edit this field themselves (typed, deleted, cut, pasted, picked)? */
+  function isUserEdited(field) {
+    return fieldEls(field).some((el) => {
+      if (state.userEdited.has(el)) return true;
+      const k = userEditKey(el);
+      return k != null && state.userEditedKeys.has(k);
+    });
+  }
+
+  /** Record a trusted user edit, unless it's the side effect of our own fill. */
+  function noteUserEdit(e) {
+    if (!e.isTrusted) return;
+    const t = e.composedPath?.()[0] ?? e.target;
+    if (!(t instanceof Element) || t.closest('[data-hasanify-ignore]')) return;
+    const f = state.fillingField;
+    if (f && fieldEls(f).some((el) => el === t || el.contains(t))) return;
+    state.userEdited.add(t);
+    const k = userEditKey(t);
+    if (k) state.userEditedKeys.add(k);
   }
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -1600,6 +1632,8 @@
     if (Array.isArray(raw)) raw = raw.filter((x) => x != null && x !== '');
     if (raw == null || raw === '' || (Array.isArray(raw) && !raw.length)) return { status: 'no-value', key, sig };
 
+    // Anything the user typed, trimmed or cleared is theirs — even with "overwrite existing" on.
+    if (isUserEdited(field)) return { status: 'skipped-user', key, sig };
     if (!state.settings.overwriteExisting && hasExistingValue(field)) return { status: 'skipped-user', key, sig };
 
     const desired = match.def?.date ? formatDate(field, sig, raw) : toDesired(raw, match.def);
@@ -1610,11 +1644,14 @@
     const filler = match.def?.suggest && field.kind === 'text' ? fillSuggestText : FILLERS[field.kind];
     let status;
     state.pickScores = [];
+    state.fillingField = field;
     try {
       status = await filler(field, desired);
     } catch (err) {
       log('fill error', key, err);
       status = 'failed';
+    } finally {
+      state.fillingField = null;
     }
     log(status, key, { index, score: match.score, label: sig.rawLabel, el: field.el });
     return { status, key, sig, review: status === 'filled' ? reviewReason(match, field) : null };
@@ -1852,7 +1889,8 @@
     if (!state.settings?.aiAssist) return;
     const todo = results.filter(({ field, sig, status }) =>
       (status === 'unmatched' || status === 'no-option' || status === 'no-value') &&
-      AI_KINDS.has(field.kind) && field.el.isConnected && isLearnable(field, sig?.rawLabel) && !hasExistingValue(field));
+      AI_KINDS.has(field.kind) && field.el.isConnected && isLearnable(field, sig?.rawLabel) && !hasExistingValue(field)
+      && !isUserEdited(field));
     if (!todo.length) return;
 
     emit('progress', { done: 0, total: todo.length, status: 'ai', label: 'Asking AI about the remaining questions…' });
@@ -1884,6 +1922,8 @@
       const value = Array.isArray(ans.answer) ? ans.answer.filter(Boolean).join(', ') : String(ans.answer ?? '').trim();
       if (!item || !value || !item.r.field.el.isConnected) continue;
       const { field } = item.r;
+      // The AI call can take seconds: the user may have started answering meanwhile.
+      if (isUserEdited(field) || hasExistingValue(field)) continue;
       // Choice answers must be one of the real options: never invent one.
       if (item.options.length) {
         const picks = value.split(/\s*,\s*/);
@@ -1891,9 +1931,10 @@
       }
       state.pickScores = [];
       let status;
+      state.fillingField = field;
       try {
         status = await FILLERS[field.kind](field, { type: 'text', candidates: [value] });
-      } catch { status = 'failed'; }
+      } catch { status = 'failed'; } finally { state.fillingField = null; }
       emit('progress', { done: ++done, total: items.length, status, label: item.question });
       if (status !== 'filled') continue;
       const info2 = state.registry.get(field.el);
@@ -2761,15 +2802,11 @@
   });
 
   trackFocus();
-  // Real user edits (typing, deleting, paste, cut, drop) mark a field as theirs,
-  // so the page-reverted retry in verifyFilled never re-fills what they cleared.
-  for (const type of ['input', 'keydown', 'paste', 'cut', 'drop']) {
-    document.addEventListener(type, (e) => {
-      if (!e.isTrusted || state.filling) return;
-      const t = e.composedPath?.()[0] ?? e.target;
-      if (t instanceof Element) state.userEdited.add(t);
-    }, true);
-  }
+  // Real user edits (typing, deleting, paste, cut, drop, picking an option) mark
+  // a field as theirs, so no later pass — rescan, retry, AI — ever re-fills it.
+  // Recorded during fill passes too (only our own target's events are ignored);
+  // plain keydown isn't an edit, so tabbing through a field doesn't claim it.
+  for (const type of ['input', 'change', 'paste', 'cut', 'drop']) document.addEventListener(type, noteUserEdit, true);
   // Learning: typing/clicking marks a field as user-touched; change/blur/click harvests answers.
   for (const type of ['input', 'keydown', 'change', 'click', 'focusout']) {
     document.addEventListener(type, (e) => {
