@@ -117,6 +117,7 @@
     registry: new Map(),
     userEdited: new WeakSet(), // fields the user typed in / cleared themselves: never auto-refilled
     userEditedKeys: new Set(), // same, by stable identity: survives the page re-rendering the input
+    addSectionsDone: new Set(), // `${path}|experience` etc.: sections we must not click Add in again
     fillingField: null,    // the field we are writing into right now (its events are ours, not the user's)
     filledEver: new Set(), // every element ever filled on this page (multi-step total)
     uploads: new Map(),    // Element -> upload entry (resume / cover letter fields)
@@ -1701,6 +1702,30 @@
     return null;
   }
 
+  const addSectionKey = (def) => `${location.pathname}|${def.kind}`;
+
+  /**
+   * The user deleted an entry (Delete / Remove inside Work Experience or
+   * Education): the section is theirs now. Never click Add there again, and
+   * never re-fill what's left of it.
+   */
+  function onUserRemoveClick(e) {
+    if (!e.isTrusted) return;
+    const btn = e.target?.closest?.('button, [role="button"]');
+    if (!btn || btn.closest('[data-hasanify-ignore]')) return;
+    const label = `${textOf(btn)} ${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('data-automation-id') ?? ''}`.trim();
+    if (!/\b(delete|remove|trash)\b/i.test(label)) return;
+    const sec = addSectionOf(btn);
+    if (!sec) return;
+    state.addSectionsDone.add(addSectionKey(sec.def));
+    for (const el of sec.root.querySelectorAll('input, textarea, select, [contenteditable]')) {
+      state.userEdited.add(el);
+      const k = userEditKey(el);
+      if (k) state.userEditedKeys.add(k);
+    }
+    log(`user removed a ${sec.def.kind} entry — leaving that section alone`);
+  }
+
   async function expandAddSections() {
     if (!/myworkday(jobs|site)?\.com$|\.workday\.com$/.test(location.hostname) || !state.profile) return 0;
     let clicks = 0;
@@ -1710,12 +1735,17 @@
         const label = (textOf(b) || b.getAttribute('aria-label') || '').trim();
         if (!/^add( another)?\b/i.test(label) || label.length > 40) return false;
         const sec = addSectionOf(b);
-        if (!sec) return false;
+        if (!sec || state.addSectionsDone.has(addSectionKey(sec.def))) return false;
         const have = [...sec.root.querySelectorAll('input, textarea')].filter((el) => {
           const sig = `${el.getAttribute('data-automation-id') ?? ''} ${el.name ?? ''} ${el.id ?? ''} ${el.labels?.[0]?.textContent ?? ''} ${el.getAttribute('aria-label') ?? ''}`;
           return sec.def.entry.test(sig);
         }).length;
-        return have < sec.def.count(state.profile);
+        if (have >= sec.def.count(state.profile)) {
+          // Expanded once: from here the entry count is the user's call (delete = stays deleted).
+          state.addSectionsDone.add(addSectionKey(sec.def));
+          return false;
+        }
+        return true;
       });
       if (!btn) break;
       realClick(btn);
@@ -2807,6 +2837,7 @@
   // Recorded during fill passes too (only our own target's events are ignored);
   // plain keydown isn't an edit, so tabbing through a field doesn't claim it.
   for (const type of ['input', 'change', 'paste', 'cut', 'drop']) document.addEventListener(type, noteUserEdit, true);
+  document.addEventListener('click', onUserRemoveClick, true);
   // Learning: typing/clicking marks a field as user-touched; change/blur/click harvests answers.
   for (const type of ['input', 'keydown', 'change', 'click', 'focusout']) {
     document.addEventListener(type, (e) => {
