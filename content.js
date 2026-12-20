@@ -118,7 +118,11 @@
     userEdited: new WeakSet(), // fields the user typed in / cleared themselves: never auto-refilled
     userEditedKeys: new Set(), // same, by stable identity: survives the page re-rendering the input
     addSectionsDone: new Set(), // `${path}|experience` etc.: sections we must not click Add in again
-    fillingField: null,    // the field we are writing into right now (its events are ours, not the user's)
+    fillingField: null,
+    mismatchDismissed: new WeakSet(), // "Keep page value" clicked: stop offering the profile value
+    correctedEver: new Set(), // fields we filled that the user then changed (site stats)
+    missedEver: new Set(),    // fields that needed the user: required unfilled, or we failed (site stats)
+    mismatchEver: new Set(),  // prefilled values that differed from the profile (site stats)    // the field we are writing into right now (its events are ours, not the user's)
     filledEver: new Set(), // every element ever filled on this page (multi-step total)
     uploads: new Map(),    // Element -> upload entry (resume / cover letter fields)
     learn: new Map(),      // Element -> learning entry (fields watched for user answers)
@@ -1537,6 +1541,7 @@
     style.id = 'hasanify-style';
     style.textContent = `
       [data-hasanify="filled"] { box-shadow: 0 0 0 2px rgba(62,107,72,.6) !important; transition: box-shadow .2s; }
+      [data-hasanify="differs"] { box-shadow: 0 0 0 2px rgba(58,95,140,.55) !important; }
       [data-hasanify="no-option"], [data-hasanify="failed"] { box-shadow: 0 0 0 2px rgba(169,68,42,.6) !important; }
       [data-hasanify="review"] { box-shadow: 0 0 0 2px rgba(154,98,0,.85), 0 0 0 5px rgba(154,98,0,.14) !important; background-color: rgba(245,235,210,.45) !important; }
       @keyframes hasanify-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(169,68,42,0) } 40% { box-shadow: 0 0 0 5px rgba(169,68,42,.35) } }
@@ -1591,6 +1596,14 @@
     state.userEdited.add(t);
     const k = userEditKey(t);
     if (k) state.userEditedKeys.add(k);
+    // Changing a value WE filled is a correction (feeds the per-site reliability stats).
+    for (const info of state.registry.values()) {
+      if (info.status !== 'filled' || !info.field) continue;
+      if (fieldEls(info.field).some((el) => el === t || el.contains(t))) {
+        if (!state.correctedEver.has(info.field.el)) { state.correctedEver.add(info.field.el); queueSiteStats(3000); }
+        break;
+      }
+    }
   }
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -1635,12 +1648,21 @@
 
     // Anything the user typed, trimmed or cleared is theirs — even with "overwrite existing" on.
     if (isUserEdited(field)) return { status: 'skipped-user', key, sig };
-    if (!state.settings.overwriteExisting && hasExistingValue(field)) return { status: 'skipped-user', key, sig };
+    const existing = !state.settings.overwriteExisting && hasExistingValue(field);
+    let desired;
+    try {
+      desired = match.def?.date ? formatDate(field, sig, raw) : toDesired(raw, match.def);
+    } catch (err) {
+      if (existing) return { status: 'skipped-user', key, sig };
+      throw err;
+    }
+    if (desired && match.def?.suggest) desired.suggest = true;
+    // Already filled by the site (Workday resume parsing, saved account data):
+    // leave it, but note when it disagrees with the profile so the user can fix it.
+    if (existing) return { status: 'skipped-user', key, sig, mismatch: findMismatch(field, desired) };
 
-    const desired = match.def?.date ? formatDate(field, sig, raw) : toDesired(raw, match.def);
     if (!desired) return { status: 'no-value', key, sig };
     if (desired.type === 'file' && field.kind !== 'file') return { status: 'no-value', key, sig };
-    if (match.def?.suggest) desired.suggest = true;
 
     const filler = match.def?.suggest && field.kind === 'text' ? fillSuggestText : FILLERS[field.kind];
     let status;
@@ -1787,13 +1809,17 @@
       const results = [];
       for (const field of fields) {
         if (!field.el.isConnected) continue;
-        const { status, key, sig, review } = await processField(field);
+        const { status, key, sig, review, mismatch } = await processField(field);
         const prev = state.registry.get(field.el) ?? { retries: 0 };
         state.registry.set(field.el, {
           ...prev, id: prev.id ?? ++regSeq, key, status, field, label: sig?.rawLabel ?? '', ident: identityOf(field.el),
           retries: prev.retries + (status === 'failed' ? 1 : 0),
-          review: review ?? null, reviewed: false,
+          review: review ?? null, reviewed: false, mismatch: mismatch ?? null,
         });
+        if (mismatch) {
+          state.mismatchEver.add(field.el);
+          if (!state.mismatchDismissed.has(field.el)) mark(field, 'differs');
+        }
         results.push({ field, sig, status });
 
         if (status !== 'unmatched') stats.matched++;
@@ -1818,6 +1844,8 @@
       for (const { field, sig } of results) {
         const status = state.registry.get(field.el)?.status;
         if (MISSED.has(status) || status === 'filled') watchForLearning(field, sig, status);
+        if ((status === 'no-option' || status === 'failed' || (MISSED.has(status) && isRequired(field, sig?.rawLabel)))
+            && !hasExistingValue(field)) state.missedEver.add(field.el);
         if (MISSED.has(status) && isLearnable(field, sig?.rawLabel)) {
           missedItems.push({
             key: questionKey(sig.rawLabel),
@@ -1834,6 +1862,7 @@
       const summary = getSummary();
       stats.todo = summary.todo; // same "needs you" count the assistant shows
       emit('run-end', summary);
+      queueSiteStats();
       if (fields.length) {
         // Report page-cumulative totals (multi-step forms run many passes), not this pass only.
         const report = { ...stats, filled: state.filledEver.size, matched: summary.matched, total: summary.seen, todo: summary.todo };
@@ -2159,6 +2188,8 @@
     const info = (() => { try { return getPageInfo(); } catch { return null; } })();
     if (!info?.url || state.loggedApp === info.url) return;
     state.loggedApp = info.url;
+    submittedHere = true;
+    sendSiteStats();
     const ups = [...state.uploads.values()];
     const resume = ups.find((u) => u.kind === 'resume' && u.done && u.fileName)?.fileName
       ?? ups.find((u) => u.isFile && u.done && u.fileName && /resume|cv/i.test(u.label + u.fileName))?.fileName ?? '';
@@ -2413,6 +2444,131 @@
     chrome.runtime.sendMessage({ type: 'hasanify:recordMissed', items: fresh, host: location.hostname }).catch(() => {});
   }
 
+  // ---- Profile vs. page: values the site prefilled that differ from the profile
+
+  const MISMATCH_KINDS = new Set(['text', 'textarea', 'select', 'combobox', 'listbox']);
+  const squash = (v) => String(v ?? '').toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+
+  /** Same answer, written differently? (case, punctuation, URL scheme, phone format, 1/2020 vs 01/2020) */
+  function sameValue(current, wanted, loose) {
+    const a = squash(current), b = squash(wanted);
+    if (!a || !b) return a === b;
+    if (a === b) return true;
+    const da = current.replace(/\D/g, ''), db = String(wanted).replace(/\D/g, '');
+    if (da.length >= 7 && da === db) return true; // phone numbers
+    const numsOnly = (v) => /^[\d\s./-]+$/.test(String(v).trim());
+    if (numsOnly(current) && numsOnly(wanted)) {
+      const n = (v) => (String(v).match(/\d+/g) ?? []).map(Number).join(',');
+      if (n(current) === n(wanted)) return true; // dates
+    }
+    // Dropdown labels are often longer ("United States of America" vs "United States").
+    return loose && (a.includes(b) || b.includes(a));
+  }
+
+  /** What the profile would put here, or null when the page already agrees (or we can't tell). */
+  function findMismatch(field, desired) {
+    if (!desired || desired.type === 'file' || !MISMATCH_KINDS.has(field.kind) || isUserEdited(field)) return null;
+    const current = readAnswer(field);
+    if (!current) return null;
+    try {
+      if (field.kind === 'select') {
+        const { el } = field;
+        const options = [...el.options].filter((o) => !o.disabled).map((o) => ({ el: o, text: textOf(o), value: o.value }));
+        const best = pickOption(options, desired);
+        state.pickScores = [];
+        if (!best || best.el.index === el.selectedIndex || sameValue(current, best.text)) return null;
+        return { current, suggested: best.text, desired };
+      }
+      const wants = desired.type === 'bool' ? [desired.value ? 'Yes' : 'No'] : (desired.candidates ?? []).map(String).filter(Boolean);
+      if (!wants.length) return null;
+      const loose = field.kind !== 'text' && field.kind !== 'textarea';
+      if (wants.some((w) => sameValue(current, w, loose))) return null;
+      // Long free text (role descriptions) is compared on the words, not formatting.
+      if (field.kind === 'textarea' && squash(current).length > 200 && squash(current).slice(0, 200) === squash(wants[0]).slice(0, 200)) return null;
+      return { current, suggested: wants[0], desired };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Mismatches still worth showing: the user hasn't edited, kept, or fixed them. */
+  function getMismatches() {
+    const rows = [];
+    for (const info of state.registry.values()) {
+      const m = info.mismatch;
+      const f = info.field;
+      if (!m || !f?.el.isConnected || state.mismatchDismissed.has(f.el)) continue;
+      if (isUserEdited(f) || readAnswer(f) !== m.current) { info.mismatch = null; unmark(f); continue; }
+      rows.push({ rid: info.id, label: cleanLabel(info.label) || 'Unlabeled field', current: m.current.slice(0, 90), suggested: String(m.suggested).slice(0, 90), el: focusTarget(f) });
+    }
+    return rows;
+  }
+
+  /** "Use mine": replace the page's value with the profile's. */
+  async function applyMismatch(rid, { quiet = false } = {}) {
+    const info = [...state.registry.values()].find((i) => i.id === rid && i.mismatch);
+    if (!info?.field?.el.isConnected) return false;
+    const { field } = info;
+    const { desired } = info.mismatch;
+    const filler = desired.suggest && field.kind === 'text' ? fillSuggestText : FILLERS[field.kind];
+    let status;
+    state.fillingField = field;
+    try { status = await filler(field, desired); } catch { status = 'failed'; } finally { state.fillingField = null; }
+    if (status === 'filled') {
+      Object.assign(info, { status: 'filled', mismatch: null, review: null, reviewed: false });
+      state.filledEver.add(field.el);
+      mark(field, 'filled');
+    }
+    if (!quiet) { emit('learning-changed', {}); queueSiteStats(); }
+    return status === 'filled';
+  }
+
+  async function applyAllMismatches() {
+    let n = 0;
+    for (const r of getMismatches()) {
+      if (await applyMismatch(r.rid, { quiet: true })) n++;
+      await sleep(CONFIG.BETWEEN_FIELDS_MS);
+    }
+    emit('learning-changed', {});
+    queueSiteStats();
+    return n;
+  }
+
+  /** "Keep": the page's value is right; stop offering the profile one. */
+  function dismissMismatch(rid) {
+    const info = [...state.registry.values()].find((i) => i.id === rid);
+    if (info?.field) { state.mismatchDismissed.add(info.field.el); unmark(info.field); }
+    emit('learning-changed', {});
+  }
+
+  // ---- Per-site reliability stats (dashboard → Site reliability) ------------
+
+  const PAGE_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  let siteStatsTimer = 0;
+  let submittedHere = false;
+
+  function sendSiteStats() {
+    clearTimeout(siteStatsTimer);
+    const filled = state.filledEver.size;
+    const missed = [...state.missedEver].filter((el) => !el.isConnected || !state.filledEver.has(el)).length;
+    if (!filled && !missed) return; // not an application we worked on
+    const info = (() => { try { return getPageInfo(); } catch { return {}; } })();
+    chrome.runtime.sendMessage({
+      type: 'hasanify:siteStats',
+      snap: {
+        id: PAGE_ID, host: location.hostname, ats: info.ats ?? '', at: Date.now(),
+        filled, corrected: state.correctedEver.size, missed, differed: state.mismatchEver.size, submitted: submittedHere,
+      },
+    }).catch(() => {});
+  }
+
+  function queueSiteStats(ms = 1500) {
+    clearTimeout(siteStatsTimer);
+    siteStatsTimer = setTimeout(sendSiteStats, ms);
+  }
+  addEventListener('pagehide', sendSiteStats);
+  document.addEventListener('visibilitychange', () => document.hidden && sendSiteStats());
+
   /** Report rows for the widget: every unfilled field with its learning state. */
   function getReport() {
     const rows = [];
@@ -2476,7 +2632,7 @@
     const uploads = getUploads();
     const uploadsTodo = uploads.filter((u) => !u.done && (u.required || u.kind !== 'other')).length;
     const todo = report.filter((r) => r.action).length + uploadsTodo;
-    return { filled, matched, seen, attention, report, uploads, todo, armed: state.armed,
+    return { filled, matched, seen, attention, report, uploads, todo, armed: state.armed, mismatches: getMismatches(),
       review: report.filter((r) => r.review).length, aiNotice: state.settings?.aiAssist ? state.aiNotice : '',
       learningMode: state.settings?.learningMode ?? 'ask' };
   }
@@ -2594,6 +2750,9 @@
     loadContext,
     setArmed: (v) => { setArmed(v); if (v) scheduleRun(); emit('armed', { armed: state.armed }); },
     confirmReview,
+    applyMismatch,
+    applyAllMismatches,
+    dismissMismatch,
     diagnostics,
     setPresubmitUI: (v) => { presubmitUI = !!v; },
   });

@@ -256,6 +256,35 @@ async function learnAnswer({ question, key, answer, kind, host, ctx }) {
   return { ok: true };
 }
 
+// Per-site reliability: one snapshot per application page (upserted as the
+// user works), grouped by host. Kept small: 40 pages per host, 150 hosts.
+const SITE_STATS_KEY = 'hasanify.siteStats';
+let siteStatsChain = Promise.resolve(); // serialize read-modify-write across frames/tabs
+
+function recordSiteStats(snap) {
+  if (!snap?.id || !snap.host) return Promise.resolve({ ok: false });
+  const num = (v) => Math.max(0, Math.min(500, Number(v) || 0));
+  const clean = {
+    id: String(snap.id).slice(0, 40), ats: String(snap.ats ?? '').slice(0, 30), at: Number(snap.at) || Date.now(),
+    filled: num(snap.filled), corrected: num(snap.corrected), missed: num(snap.missed), differed: num(snap.differed), submitted: !!snap.submitted,
+  };
+  const host = String(snap.host).slice(0, 120);
+  siteStatsChain = siteStatsChain.then(async () => {
+    const { [SITE_STATS_KEY]: all = {} } = await chrome.storage.local.get(SITE_STATS_KEY);
+    const site = all[host] ?? { pages: [] };
+    const prev = site.pages.find((p) => p.id === clean.id);
+    if (prev) Object.assign(prev, clean, { submitted: prev.submitted || clean.submitted });
+    else site.pages.push(clean);
+    site.pages = site.pages.sort((a, b) => b.at - a.at).slice(0, 40);
+    site.lastAt = clean.at;
+    all[host] = site;
+    const hosts = Object.keys(all);
+    if (hosts.length > 150) hosts.sort((a, b) => all[a].lastAt - all[b].lastAt).slice(0, hosts.length - 150).forEach((h) => delete all[h]);
+    await chrome.storage.local.set({ [SITE_STATS_KEY]: all });
+  }).catch(() => {});
+  return siteStatsChain.then(() => ({ ok: true }));
+}
+
 async function recordMissed(items, host) {
   const { [MISSED_KEY]: missed = {}, [MISSED_IGNORED_KEY]: ignored = [] } = await chrome.storage.local.get([MISSED_KEY, MISSED_IGNORED_KEY]);
   const profile = await getProfile();
@@ -439,6 +468,7 @@ const HANDLERS = {
   // content script → learning
   'hasanify:learnAnswer': (msg) => learnAnswer(msg),
   'hasanify:recordMissed': (msg) => recordMissed(msg.items, msg.host),
+  'hasanify:siteStats': (msg) => recordSiteStats(msg.snap),
 
   // content script → "user focused this field" (fuel for the side panel's Insert)
   'hasanify:focusTarget': (msg, sender) => {

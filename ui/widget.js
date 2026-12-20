@@ -186,6 +186,19 @@
     .learn.saved { border-left-color: var(--ok); color: var(--ok); font-weight: 600; }
     .more { margin-top: 4px; height: 28px; padding: 0 2px; color: var(--brand); font-size: 12px; font-weight: 600; text-align: left; }
     .more:hover { text-decoration: underline; text-underline-offset: 3px; }
+    /* Page value differs from the profile (Workday resume parsing etc.) */
+    .item.differs { border-left-color: #3A5F8C; }
+    .diff-vals { display: grid; grid-template-columns: auto 1fr; gap: 1px 8px; padding: 0 4px 8px 12px; border-left: 2px solid #3A5F8C;
+      border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
+    .diff-vals b { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .diff-vals .acts { grid-column: 1 / -1; display: flex; gap: 6px; margin-top: 5px; }
+    .diff-vals button { height: 24px; padding: 0 9px; border-radius: 3px; font-size: 11.5px; font-weight: 600; }
+    .diff-vals .use { color: var(--paper); background: var(--ink); }
+    .diff-vals .use:hover { background: var(--brand); }
+    .diff-vals .keep { color: var(--muted); }
+    .diff-vals .keep:hover { background: var(--soft); color: var(--ink); }
+    .diff-all { margin-top: 6px; height: 28px; padding: 0 10px; border-radius: 3px; border: 1px solid var(--line-2); color: var(--ink); font-size: 12px; font-weight: 600; }
+    .diff-all:hover { background: var(--sheet); }
     .all-done { display: flex; align-items: center; gap: 9px; padding: 10px 0; border-bottom: 1px solid var(--line-2);
       color: var(--ok); font-weight: 500; margin-top: 10px; }
     .all-done .ico { width: 16px; height: 16px; flex: none; }
@@ -335,6 +348,13 @@
 
           <div class="ai-note hidden" data-ref="aiNote"></div>
 
+          <div class="hidden" data-ref="diffWrap">
+            <div class="section-title"><span>Differs from your profile</span> <span class="st-count" data-ref="diffCount"></span></div>
+            <div class="report-tip">The site already filled these (often from your resume) with something other than your profile. Blue outlines on the page.</div>
+            <div class="list" data-ref="diffs"></div>
+            <button class="diff-all hidden" data-ref="diffAll">Use my profile for all</button>
+          </div>
+
           <div class="hidden" data-ref="attentionWrap">
             <div class="section-title"><span data-ref="reportTitle">Unfilled fields</span> <span class="st-count" data-ref="reportCount"></span></div>
             <div class="report-tip" data-ref="reportTip"></div>
@@ -416,6 +436,7 @@
     ref('todo').textContent = todo;
 
     renderReport(summary, showResults);
+    renderDiffs(summary.mismatches ?? [], showResults);
     ref('allDone').classList.toggle('hidden', !showResults || todo > 0 || !summary.filled);
 
     ref('ctaText').textContent = ui.running ? 'Filling…' : ui.hasRun ? 'Autofill again' : 'Autofill this page';
@@ -513,6 +534,50 @@
         ? (mode === 'auto' ? 'Answer these on the page — Hasanify learns your answers automatically.' : 'Answer these on the page — Hasanify will offer to remember them.')
         : '';
     ref('attentionWrap').classList.toggle('hidden', !show || !rows.length);
+  }
+
+  /** Prefilled values that disagree with the profile: "Use mine" / "Keep". */
+  function renderDiffs(rows, show) {
+    const list = ref('diffs');
+    list.replaceChildren();
+    for (const r of rows) {
+      const wrap = document.createElement('div');
+      wrap.className = 'ritem';
+      const b = document.createElement('button');
+      b.className = 'item differs';
+      b.innerHTML = `<span class="txt"><span class="t"></span></span><span class="go">${I.arrow}</span>`;
+      b.querySelector('.t').textContent = r.label;
+      b.title = 'Show this field on the page';
+      b.addEventListener('click', () => jumpTo(r.el));
+      const vals = document.createElement('div');
+      vals.className = 'diff-vals';
+      vals.innerHTML = `<span>On page</span><b data-v="cur"></b><span>Profile</span><b data-v="mine"></b>
+        <div class="acts"><button class="use">Use mine</button><button class="keep">Keep page value</button></div>`;
+      vals.querySelector('[data-v="cur"]').textContent = r.current;
+      vals.querySelector('[data-v="cur"]').title = r.current;
+      vals.querySelector('[data-v="mine"]').textContent = r.suggested;
+      vals.querySelector('[data-v="mine"]').title = r.suggested;
+      vals.querySelector('.use').addEventListener('click', async (e) => {
+        e.currentTarget.disabled = true;
+        await engine.applyMismatch(r.rid);
+        render();
+      });
+      vals.querySelector('.keep').addEventListener('click', () => { engine.dismissMismatch(r.rid); render(); });
+      wrap.append(b, vals);
+      list.append(wrap);
+    }
+    ref('diffCount').textContent = rows.length || '';
+    const all = ref('diffAll');
+    all.classList.toggle('hidden', rows.length < 2);
+    all.onclick = async () => {
+      all.disabled = true;
+      all.textContent = 'Updating…';
+      await engine.applyAllMismatches();
+      all.disabled = false;
+      all.textContent = 'Use my profile for all';
+      render();
+    };
+    ref('diffWrap').classList.toggle('hidden', !show || !rows.length);
   }
 
   const RESUME_MODE_LABEL = { auto: 'Attach saved resume', ask: 'Ask me each time', manual: 'I upload it myself' };

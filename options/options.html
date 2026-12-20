@@ -38,6 +38,7 @@
         <a href="#documents" data-icon="file">Resume &amp; documents</a>
         <a href="#answers" data-icon="chat">Custom answers</a>
         <a href="#learning" data-icon="spark">Learning &amp; missed</a>
+        <a href="#sites" data-icon="shield">Site reliability</a>
         <a href="#settings" data-icon="gear">Settings</a>
       </nav>
 
@@ -400,6 +401,23 @@
       </section>
 
       <!-- Settings -->
+      <section class="card" id="sites">
+        <div class="card-head row">
+          <div>
+            <h2>Site reliability</h2>
+            <p>How well autofill works on each site you apply through. <b>Success</b> is the share of fields Hasanify got right without you: fields it filled and you kept, out of everything that needed an answer. Low scores show where to copy diagnostics or add custom answers.</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-sm" id="sitesClearBtn">Clear stats</button>
+          </div>
+        </div>
+        <div class="tally" id="sitesTally"></div>
+        <div class="subhead">By applicant system</div>
+        <div class="site-table" id="sitesByAts" data-empty="No data yet. Stats appear after you autofill an application."></div>
+        <div class="subhead">By site</div>
+        <div class="site-table" id="sitesByHost" data-empty="No data yet."></div>
+      </section>
+
       <section class="card" id="settings">
         <div class="card-head"><h2>Settings</h2></div>
         <div class="switch-row"><div><b>Show assistant on job pages</b><span>Floating Hasanify button on application forms.</span></div><label class="switch"><input type="checkbox" data-setting="showWidget" /><i></i></label></div>
@@ -514,5 +532,6 @@
   <script src="learning.js"></script>
   <script src="ai-settings.js"></script>
   <script src="tracker.js"></script>
+  <script src="sites.js"></script>
 </body>
 </html>
