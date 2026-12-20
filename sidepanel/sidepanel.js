@@ -41,6 +41,7 @@ const ICONS = {
   copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>'),
   insert: svg('<path d="M9 10 4 15l5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>'),
   check: svg('<path d="m5 12 5 5 9-10"/>', 2.4),
+  send: svg('<path d="M5 12h14M13 6l6 6-6 6"/>', 2.2),
 };
 function hydrateIcons(root = document) {
   for (const el of root.querySelectorAll('[data-icon]:not([data-icon-done])')) {
@@ -77,6 +78,7 @@ async function resolveTab() {
   focusTarget = res?.target ?? null;
   await refreshPageInfo();
   renderProfile();
+  if (typeof renderChatContext === 'function' && !$('viewChat').hidden) { renderChatContext(); renderChat(); }
 }
 
 async function refreshPageInfo() {
@@ -355,6 +357,246 @@ async function loadAll() {
   apps = stored[KEYS.apps] ?? [];
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// Ask AI — chat with the user's own model about the open job / form
+// ═══════════════════════════════════════════════════════════════════════════
+const CHAT_KEY = 'hasanify.chat'; // session storage: survives closing the panel, not the browser
+let chat = [];        // [{ role: 'user'|'assistant', content }]
+let chatBusy = false;
+let aiStatus = null;  // { configured, provider, model }
+
+function setView(view) {
+  for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-selected', String(t.dataset.view === view));
+  $('viewChat').hidden = view !== 'chat';
+  $('viewQuick').hidden = view !== 'quick';
+  localStorage.setItem('hasanify.panelView', view);
+  if (view === 'chat') { refreshAiStatus(); renderChatContext(); setTimeout(() => $('chatInput').focus(), 0); }
+}
+
+async function refreshAiStatus() {
+  aiStatus = await send('hasanify:aiStatus').catch(() => null);
+  const ready = !!aiStatus?.configured;
+  $('aiSetup').hidden = ready || chat.length > 0;
+  $('sendBtn').title = ready ? 'Send (Enter)' : 'Add an API key to chat here — or use Open in Claude / ChatGPT';
+  $('chatInput').placeholder = ready ? 'Ask about this job, or ask for an answer…' : 'Type your question, then Open in Claude / ChatGPT…';
+  $('chatFoot').textContent = ready ? `${aiStatus.model || aiStatus.provider} · your key · replies can be wrong, check before pasting`
+    : 'Without a key, answers come from your Claude / ChatGPT tab — copy them back into the form.';
+}
+
+function renderChatContext() {
+  const use = $('usePage').checked;
+  $('ctxLine').textContent = !use ? 'Off — the AI only sees your profile'
+    : pageInfo ? [pageInfo.title, pageInfo.company].filter(Boolean).join(' · ') || 'Current tab'
+    : 'No readable page on this tab';
+}
+
+/** Small, safe markdown: escape first, then paragraphs, lists, code, bold, headings. */
+function renderMarkdown(text) {
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const inline = (t) => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  const out = [];
+  let list = null, para = [], code = null;
+  const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };
+  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
+  for (const line of String(text).split('\n')) {
+    if (code) { if (/^```/.test(line)) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; } else code.push(line); continue; }
+    if (/^```/.test(line)) { flushPara(); flushList(); code = []; continue; }
+    const ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*\d+[.)]\s+(.*)$/), h = line.match(/^#{1,4}\s+(.*)$/);
+    if (ul || ol) {
+      flushPara();
+      const tag = ul ? 'ul' : 'ol';
+      if (list?.tag !== tag) { flushList(); list = { tag, items: [] }; }
+      list.items.push((ul ?? ol)[1]);
+    } else if (h) { flushPara(); flushList(); out.push(`<h4>${inline(h[1])}</h4>`); }
+    else if (!line.trim()) { flushPara(); flushList(); }
+    else { flushList(); para.push(line); }
+  }
+  if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+  flushPara(); flushList();
+  return out.join('');
+}
+
+/** Text to paste: drop a stray wrapping quote pair or code fence the model added. */
+const pasteText = (t) => String(t).trim().replace(/^```\w*\n?|\n?```$/g, '').replace(/^"([\s\S]*)"$/, '$1').trim();
+
+function renderChat() {
+  const log = $('chatLog');
+  for (const el of [...log.children]) if (el.id !== 'chatEmpty') el.remove();
+  $('chatEmpty').hidden = chat.length > 0;
+  chat.forEach((m, i) => {
+    if (m.role === 'user') {
+      const d = document.createElement('div');
+      d.className = 'msg user';
+      d.textContent = m.content;
+      log.append(d);
+      return;
+    }
+    if (m.role === 'error' || m.role === 'note') {
+      const d = document.createElement('div');
+      d.className = `msg ${m.role === 'note' ? 'note' : 'err'}`;
+      d.textContent = m.content;
+      log.append(d);
+      return;
+    }
+    const d = document.createElement('div');
+    d.className = 'msg ai';
+    d.innerHTML = renderMarkdown(m.content);
+    const acts = document.createElement('div');
+    acts.className = 'msg-acts';
+    const btn = (label, title, fn) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener('click', () => fn(b));
+      acts.append(b);
+      return b;
+    };
+    btn(focusTarget ? `Insert into “${focusTarget.label.length > 22 ? `${focusTarget.label.slice(0, 21).trimEnd()}…` : focusTarget.label}”` : 'Insert into field',
+      focusTarget ? 'Type this reply into the field you last clicked on the page' : 'Click a field on the page first, then press this',
+      (b) => insertReply(pasteText(m.content), b));
+    btn('Copy', 'Copy this reply', async (b) => {
+      try { await navigator.clipboard.writeText(pasteText(m.content)); } catch { /* clipboard blocked */ }
+      b.textContent = 'Copied'; b.classList.add('done');
+      setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('done'); }, 1400);
+    });
+    if (i === chat.length - 1) btn('Retry', 'Ask again for a different reply', () => { chat.pop(); askAi(); });
+    d.append(acts);
+    log.append(d);
+  });
+  if (chatBusy) {
+    const t = document.createElement('div');
+    t.className = 'thinking';
+    t.innerHTML = '<i></i><i></i><i></i>';
+    log.append(t);
+  }
+  log.scrollTop = log.scrollHeight;
+  $('sendBtn').disabled = chatBusy;
+}
+
+async function insertReply(text, b) {
+  if (!focusTarget || tabId == null) { toast('Click the field on the page first'); return; }
+  try {
+    const res = await chrome.tabs.sendMessage(tabId, { type: 'hasanify:insertText', text }, { frameId: focusTarget.frameId });
+    if (res?.ok) { b.textContent = 'Inserted ✓'; b.classList.add('done'); return; }
+  } catch { /* field gone / navigated */ }
+  try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+  toast('Couldn’t insert — copied instead');
+}
+
+const saveChat = () => chrome.storage.session?.set({ [CHAT_KEY]: chat.filter((m) => m.role !== 'error') }).catch(() => {});
+
+async function askAi() {
+  if (chatBusy) return;
+  chatBusy = true;
+  renderChat();
+  const messages = chat.filter((m) => m.role === 'user' || m.role === 'assistant');
+  let res;
+  try {
+    res = await send('hasanify:aiChat', { messages, tabId, usePage: $('usePage').checked });
+  } catch (err) {
+    res = { ok: false, error: String(err?.message ?? err) };
+  }
+  chatBusy = false;
+  if (res?.ok) chat.push({ role: 'assistant', content: res.reply });
+  else {
+    chat.push({ role: 'error', content: res?.error || 'Something went wrong' });
+    if (res?.needsKey) refreshAiStatus();
+  }
+  saveChat();
+  renderChat();
+}
+
+function sendChat(text) {
+  const t = String(text ?? '').trim();
+  if (!t || chatBusy) return;
+  if (!aiStatus?.configured) { toast('No API key — use Open in Claude / ChatGPT'); return; }
+  chat = chat.filter((m) => m.role !== 'error');
+  chat.push({ role: 'user', content: t });
+  $('chatInput').value = '';
+  autosize();
+  saveChat();
+  askAi();
+}
+
+const HANDOFF_SITES = {
+  claude: { name: 'Claude', url: 'https://claude.ai/new' },
+  chatgpt: { name: 'ChatGPT', url: 'https://chatgpt.com/' },
+};
+
+/**
+ * "Open in Claude / ChatGPT": copy one self-contained prompt (question +
+ * profile + page) and open the site, so the user's own subscription answers.
+ * Nothing goes in the URL; we never touch the site — the user pastes.
+ */
+async function handoff(site, button) {
+  const dest = HANDOFF_SITES[site];
+  const typed = $('chatInput').value.trim();
+  const lastUser = [...chat].reverse().find((m) => m.role === 'user')?.content;
+  if (!typed && !lastUser) { toast('Type your question first'); $('chatInput').focus(); return; }
+  // Open the tab right away (inside the click), so the browser doesn't block it.
+  const tabPromise = chrome.tabs.create({ url: dest.url, active: false });
+  button.disabled = true;
+  const messages = chat.filter((m) => m.role === 'user' || m.role === 'assistant');
+  if (typed) messages.push({ role: 'user', content: typed });
+  let res;
+  try {
+    res = await send('hasanify:aiHandoffPrompt', { messages, tabId, usePage: $('usePage').checked });
+  } catch (err) {
+    res = { ok: false, error: String(err?.message ?? err) };
+  }
+  button.disabled = false;
+  if (!res?.ok) { toast(res?.error || 'Couldn’t build the prompt'); return; }
+  let copied = true;
+  try { await navigator.clipboard.writeText(res.prompt); } catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: res.prompt });
+    document.body.append(ta); ta.select();
+    copied = document.execCommand('copy');
+    ta.remove();
+  }
+  if (!copied) { toast('Couldn’t copy — check clipboard permission'); return; }
+  const tab = await tabPromise.catch(() => null);
+  if (tab?.id != null) chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (typed) {
+    chat.push({ role: 'user', content: typed });
+    $('chatInput').value = '';
+    autosize();
+  }
+  chat.push({ role: 'note', content: `Copied for ${dest.name}. Paste it there with Ctrl+V and press Enter — then copy the answer back into the form.` });
+  saveChat();
+  renderChat();
+  $('aiSetup').hidden = true;
+}
+
+function autosize() {
+  const ta = $('chatInput');
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
+}
+
+async function initChat() {
+  $('sendBtn').innerHTML = ICONS.send;
+  try { chat = (await chrome.storage.session.get(CHAT_KEY))[CHAT_KEY] ?? []; } catch { chat = []; }
+  renderChat();
+  for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => setView(t.dataset.view));
+  $('composer').addEventListener('submit', (e) => { e.preventDefault(); sendChat($('chatInput').value); });
+  $('chatInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat($('chatInput').value); }
+  });
+  $('chatInput').addEventListener('input', autosize);
+  $('chips').addEventListener('click', (e) => {
+    const c = e.target.closest('.chip');
+    if (!c) return;
+    if (aiStatus?.configured) sendChat(c.dataset.prompt);
+    else { $('chatInput').value = c.dataset.prompt; autosize(); $('chatInput').focus(); } // then Open in Claude / ChatGPT
+  });
+  for (const b of document.querySelectorAll('.handoff-btn')) b.addEventListener('click', () => handoff(b.dataset.site, b));
+  $('newChat').addEventListener('click', () => { chat = []; saveChat(); renderChat(); refreshAiStatus(); $('chatInput').focus(); });
+  $('usePage').addEventListener('change', renderChatContext);
+  $('aiSetupBtn').addEventListener('click', () => openDashboard('settings'));
+  chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && 'hasanify.ai' in changes) refreshAiStatus(); });
+  setView(new URLSearchParams(location.search).get('view') || localStorage.getItem('hasanify.panelView') || 'quick');
+}
+
 function openDashboard(hash) {
   if (hash) chrome.tabs.create({ url: chrome.runtime.getURL(`options/options.html#${hash}`) });
   else chrome.runtime.openOptionsPage();
@@ -368,6 +610,7 @@ function openDashboard(hash) {
   renderSettings();
   bindSettings();
   await resolveTab();
+  await initChat();
 
   $('openDashboard').addEventListener('click', () => openDashboard());
   $('editProfile').addEventListener('click', () => openDashboard());
@@ -416,6 +659,7 @@ function openDashboard(hash) {
     if (msg?.type === 'hasanify:focusTarget' && sender.tab?.id === tabId) {
       focusTarget = { frameId: sender.frameId ?? 0, label: msg.label, at: msg.at };
       renderProfile();
+      if (!$('viewChat').hidden && !chatBusy) renderChat();
     }
   });
   // Midnight rollover for "today".

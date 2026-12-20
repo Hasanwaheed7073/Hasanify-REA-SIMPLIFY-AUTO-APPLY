@@ -2696,6 +2696,28 @@
     return { title, company, ats, url: location.href.split('#')[0] };
   }
 
+  /**
+   * Readable page text for the chat assistant: the job posting's structured
+   * description when there is one, then the visible text of the main content.
+   * Values typed into form fields are not included (except the focused one).
+   */
+  function getPageText() {
+    const info = (() => { try { return getPageInfo(); } catch { return { url: location.href.split('#')[0] }; } })();
+    const parts = [];
+    const ld = (() => { try { return jobPostingLd(); } catch { return null; } })();
+    if (ld?.description) {
+      // DOMParser documents are inert: no scripts run, no images load.
+      const doc = new DOMParser().parseFromString(String(ld.description), 'text/html');
+      parts.push(`Job description:\n${doc.body?.textContent ?? ''}`);
+    }
+    const root = document.querySelector('main, [role="main"], article, #content, .content') ?? document.body;
+    parts.push((root?.innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n'));
+    const text = parts.join('\n\n').trim().slice(0, 16000);
+    const t = getFocusTarget();
+    const fv = t && state.lastFocused?.el && 'value' in state.lastFocused.el ? String(state.lastFocused.el.value ?? '').slice(0, 1500) : '';
+    return { ...info, text, focused: t?.label ?? '', focusedValue: fv };
+  }
+
   /** The page field Quick copy would insert into, with a human label. */
   function getFocusTarget() {
     const t = state.lastFocused;
@@ -2958,6 +2980,12 @@
       if (!state.lastFocused?.el?.isConnected) return false;
       insertText(String(msg.text ?? '')).then((ok) => sendResponse({ ok }));
       return true;
+    }
+    // Side panel chat: the job/form text the AI may read (top frame, on request only).
+    if (msg?.type === 'hasanify:getPageText') {
+      if (window !== window.top) return false;
+      sendResponse({ ok: true, page: getPageText() });
+      return false;
     }
     if (msg?.type === 'hasanify:getPageInfo') {
       if (window !== window.top) return false;

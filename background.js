@@ -395,6 +395,20 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 // Message router
 // ───────────────────────────────────────────────────────────────────────────
 
+/** Page context for chat: the open tab's job/form text, if the user allowed it. */
+async function chatPage(msg) {
+  if (!msg.usePage || msg.tabId == null) return null;
+  let page = null;
+  try {
+    const res = await chrome.tabs.sendMessage(msg.tabId, { type: 'hasanify:getPageText' }, { frameId: 0 });
+    if (res?.ok) page = res.page;
+  } catch { /* restricted page or no content script: chat without it */ }
+  // The field the user last clicked may live in an application iframe.
+  const focus = focusByTab.get(msg.tabId);
+  if (page && focus?.label && !page.focused) page.focused = focus.label;
+  return page;
+}
+
 const HANDLERS = {
   // content script ← needs data to fill with
   'hasanify:getContext': async (msg) => {
@@ -448,6 +462,26 @@ const HANDLERS = {
   'hasanify:aiGetConfig': () => getAiPublicConfig().then((config) => ({ ok: true, config })),
   'hasanify:aiSaveConfig': (msg, sender) => (isExtensionPage(sender) ? saveAiConfig(msg) : { ok: false, error: 'Not allowed' }),
   'hasanify:aiTest': (msg, sender) => (isExtensionPage(sender) ? testAi() : { ok: false, error: 'Not allowed' }),
+  // Side panel chat. Extension pages only: web pages must never drive the user's AI key.
+  'hasanify:aiChat': async (msg, sender) => {
+    if (!isExtensionPage(sender)) return { ok: false, error: 'Not allowed' };
+    const page = await chatPage(msg);
+    try {
+      const res = await chatWithAssistant(msg.messages, page, await getProfile());
+      return { ...res, usedPage: !!page };
+    } catch (err) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+  },
+  // "Open in Claude / ChatGPT": the same context as one message to paste (no API key needed).
+  'hasanify:aiHandoffPrompt': async (msg, sender) => {
+    if (!isExtensionPage(sender)) return { ok: false, error: 'Not allowed' };
+    return buildHandoffPrompt(msg.messages, await chatPage(msg), await getProfile());
+  },
+  'hasanify:aiStatus': async () => {
+    const c = await getAiPublicConfig();
+    return { ok: true, configured: c.configured, provider: c.provider, model: c.model || c.defaultModel };
+  },
 
   // popup → persistence
   'hasanify:getProfile': async () => ({ ok: true, profile: await getProfile() }),

@@ -14,7 +14,54 @@
     <button class="icon-btn" id="openDashboard" title="Open dashboard" data-icon="gear"></button>
   </header>
 
-  <main>
+  <nav class="tabs" role="tablist">
+    <button role="tab" class="tab" id="tabQuick" aria-selected="true" data-view="quick">Quick access</button>
+    <button role="tab" class="tab" id="tabChat" aria-selected="false" data-view="chat">Ask AI</button>
+  </nav>
+
+  <!-- Ask AI: chat with your own model about the open job / form -->
+  <section class="chat" id="viewChat" hidden>
+    <div class="chat-bar">
+      <label class="ctx" title="Let the AI read the job posting / form on the current tab">
+        <input type="checkbox" id="usePage" checked />
+        <span class="ctx-txt"><b>Read this page</b><span id="ctxLine">—</span></span>
+      </label>
+      <button class="link-btn" id="newChat" title="Start a new conversation">New chat</button>
+    </div>
+
+    <div class="chat-log" id="chatLog" aria-live="polite">
+      <div class="chat-empty" id="chatEmpty">
+        <h3>Ask anything about this job</h3>
+        <p>Answers use your profile and, if you allow it, the page you have open. Replies can be inserted straight into the field you last clicked.</p>
+        <div class="chips" id="chips">
+          <button class="chip" data-prompt="Write the answer for the question I'm on (the form field I last clicked). Reply with only the text to paste.">Answer the question I'm on</button>
+          <button class="chip" data-prompt="Write a cover letter for this job, tailored to the posting and grounded in my profile. Reply with only the letter.">Write a cover letter</button>
+          <button class="chip" data-prompt="How well do I fit this role? Give a match score out of 10, my strongest matching points, the gaps, and how to address them in my application.">How well do I fit?</button>
+          <button class="chip" data-prompt="Summarize this job in a few bullets: what the role is, must-have requirements, nice-to-haves, location/remote, salary if listed, and anything unusual.">Summarize this job</button>
+          <button class="chip" data-prompt="What interview questions am I likely to get for this role? List 8, and for the 3 hardest give me a short answer outline from my experience.">Likely interview questions</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="setup-card" id="aiSetup" hidden>
+      <b>No API key? Use your Claude or ChatGPT subscription</b>
+      <span>Type your question, then press <b>Open in Claude</b> or <b>Open in ChatGPT</b> below. Hasanify copies everything the AI needs and opens the site — just paste with Ctrl+V. To chat right here instead, add an API key.</span>
+      <button class="btn" id="aiSetupBtn"><span>Add an API key</span></button>
+    </div>
+
+    <form class="composer" id="composer">
+      <textarea id="chatInput" rows="1" placeholder="Ask about this job, or ask for an answer…" autocomplete="off"></textarea>
+      <button class="send" id="sendBtn" type="submit" title="Send (Enter)" aria-label="Send"></button>
+    </form>
+    <div class="handoff">
+      <span class="handoff-lbl" title="Copies your question with your profile and this page, then opens the site. Paste with Ctrl+V.">Use my subscription:</span>
+      <button class="handoff-btn" id="openClaude" data-site="claude">Open in Claude</button>
+      <button class="handoff-btn" id="openChatGPT" data-site="chatgpt">Open in ChatGPT</button>
+    </div>
+    <div class="chat-foot" id="chatFoot"></div>
+  </section>
+
+  <main id="viewQuick">
     <!-- Daily counter -->
     <section class="counter">
       <div class="counter-line"><b id="appliedToday">0</b><span class="counter-word" id="appliedWord">Applications</span><span class="counter-of" id="goalText">out of 10 today</span></div>
