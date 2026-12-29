@@ -1,7 +1,9 @@
 /**
  * Hasanify — Toolbar popup
- * Page status, one-click autofill, last results for this tab, profile
- * strength, and quick toggles. Full editing lives in the dashboard.
+ * ---------------------------------------------------------------------------
+ * The page in front, one press to fill it, what came of it, and two switches.
+ * Everything else is in the dashboard. It asks the background worker for all
+ * of it: a form is often in a frame that this window can't see.
  */
 'use strict';
 
@@ -9,103 +11,90 @@ const { computeCompleteness } = globalThis.HasanifySchema;
 const $ = (id) => document.getElementById(id);
 const send = (type, extra = {}) => chrome.runtime.sendMessage({ type, ...extra });
 
-const ATS_NAMES = [
-  [/greenhouse\.io/, 'Greenhouse'], [/lever\.co/, 'Lever'], [/workday/, 'Workday'], [/ashbyhq\.com/, 'Ashby'],
-  [/smartrecruiters\.com/, 'SmartRecruiters'], [/icims\.com/, 'iCIMS'], [/jobvite\.com/, 'Jobvite'],
-  [/bamboohr\.com/, 'BambooHR'], [/taleo\.net/, 'Taleo'], [/workable\.com/, 'Workable'], [/rippling\.com/, 'Rippling'],
-];
-
-let settings = {};
+let tabId = null;
+let windowId = null; // looked up ahead of time: the side panel may only be opened in the same moment as the click
+let empty = false;   // no profile yet
 
 const openDashboard = () => { chrome.runtime.openOptionsPage(); window.close(); };
+const say = (words) => { $('heroSub').textContent = words; };
+const AGAIN = 'That didn’t work. Close this window and open it again.';
 
-function showResults(stats) {
-  if (!stats || !stats.total) return;
-  $('results').classList.remove('hidden');
-  $('filled').textContent = stats.filled;
-  $('todo').textContent = stats.todo ?? 0; // the same "needs you" count as the on-page assistant
+function showNumbers({ filled, todo }) {
+  $('results').classList.toggle('hidden', !filled && !todo);
+  $('filled').textContent = filled;
+  $('filledWord').textContent = filled === 1 ? 'field filled' : 'fields filled';
+  $('todo').textContent = todo;
   $('fillText').textContent = 'Autofill again';
+}
+
+function showPage(res, url) {
+  const host = /^https?:/.test(url) ? new URL(url).hostname.replace(/^www\./, '') : '';
+  const { ats = '', title = '', company = '', filled = 0, todo = 0 } = res.status ?? {};
+  $('status').classList.toggle('off', !ats);
+  $('statusText').textContent = ats ? `${ats} detected` : res.ok && host ? host : 'Not available here';
+  $('heroTitle').textContent = ats ? `Ready to fill this ${ats} application` : 'Autofill your application';
+  if (empty) return; // the profile comes first
+  if (!res.ok) { say(res.error); $('fill').disabled = true; return; }
+  if (title) say([title, company].filter(Boolean).join(' · '));
+  if (filled) showNumbers({ filled, todo });
+}
+
+function showProfile(profile) {
+  const { percent, missing } = computeCompleteness(profile), name = profile.personal.firstName;
+  empty = percent === 0;
+  $('ring').style.setProperty('--p', percent);
+  $('ring').dataset.v = `${percent}%`;
+  $('profileTitle').textContent = percent === 100 ? (name ? `${name}’s profile is complete` : 'Your profile is complete') : 'Complete your profile';
+  $('profileHint').textContent = missing.length ? `Missing ${missing.slice(0, 3).join(', ').toLowerCase()}` : 'Everything Hasanify needs';
+  if (!empty) return;
+  $('fillText').textContent = 'Set up your profile';
+  say('Hasanify fills applications with your details. Add them once, in a minute or two.');
 }
 
 async function init() {
-  const [{ profile }, s, [tab]] = await Promise.all([
-    send('hasanify:getProfile'), send('hasanify:getSettings'),
-    chrome.tabs.query({ active: true, currentWindow: true }),
-  ]);
-  settings = s.settings;
-
-  // Page status
-  let host = '';
-  try { host = new URL(tab?.url ?? '').hostname; } catch { /* chrome:// etc. */ }
-  const ats = ATS_NAMES.find(([rx]) => rx.test(host))?.[1];
-  const scriptable = /^https?:/.test(tab?.url ?? '');
-  $('status').classList.toggle('off', !ats);
-  $('statusText').textContent = ats ? `${ats} detected` : scriptable ? host.replace(/^www\./, '') : 'Not available here';
-  $('heroTitle').textContent = ats ? `Ready to fill this ${ats} application` : 'Autofill your application';
-  if (!scriptable) {
-    $('fill').disabled = true;
-    $('heroSub').textContent = 'Open a job application to get started.';
-  }
-
-  // Profile strength
-  const { percent, missing } = computeCompleteness(profile);
-  $('ring').style.setProperty('--p', percent);
-  $('ring').dataset.v = `${percent}%`;
-  const name = profile.personal.firstName;
-  $('profileTitle').textContent = percent === 100 ? `${name || 'Your'} profile is complete` : 'Complete your profile';
-  $('profileHint').textContent = missing.length ? `Missing ${missing.slice(0, 3).join(', ').toLowerCase()}` : 'Everything Hasanify needs';
-
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  tabId = tab?.id ?? null;
+  windowId = tab?.windowId ?? null;
+  const page = send('hasanify:tabStatus', { tabId });
+  const [{ profile }, { settings }, commands] = await Promise.all([send('hasanify:getProfile'), send('hasanify:getSettings'), chrome.commands.getAll()]);
+  showProfile(profile);
+  $('shortcut').textContent = commands.find((c) => c.name === 'open-quick-copy')?.shortcut ?? ''; // theirs, if they changed it
   for (const input of document.querySelectorAll('[data-setting]')) {
     input.checked = !!settings[input.dataset.setting];
-    input.addEventListener('change', () => {
-      settings[input.dataset.setting] = input.checked;
-      send('hasanify:saveSettings', { settings });
-    });
+    input.addEventListener('change', () => send('hasanify:changeSettings', { patch: { [input.dataset.setting]: input.checked } }));
   }
-
-  const { stats } = await send('hasanify:getTabStats');
-  showResults(stats);
+  showPage(await page, tab?.url ?? ''); // a busy page takes its time
 }
 
 $('fill').addEventListener('click', async () => {
+  if (empty) { openDashboard(); return; }
   $('fill').disabled = true;
   $('fillText').textContent = 'Filling…';
-  const res = await send('hasanify:fillActiveTab');
+  const res = await send('hasanify:fillTab', { tabId }).catch(() => null);
   $('fill').disabled = false;
   $('fillText').textContent = 'Autofill again';
-  if (!res?.ok) {
-    $('heroSub').textContent = res?.error ?? 'Could not fill this page.';
-    return;
-  }
-  showResults(res.stats);
-  $('heroSub').textContent = res.stats.filled
-    ? 'Filled. Check the highlighted fields before you submit.'
-    : 'No fillable fields found on this page.';
+  if (!res?.ok) { say(res?.error ?? AGAIN); return; }
+  if (res.moved) { say('The page loaded again. Filling goes on there by itself.'); return; }
+  const { filled, todo, total } = res.stats, left = res.left?.length ? `The form from ${res.left.join(' and ')} was left alone. If it belongs to your application, please fill it in yourself.` : '';
+  if (!total && res.loading) { say('This page is still loading. A form that comes is filled by itself.'); return; }
+  if (!total) { $('results').classList.add('hidden'); say(left || 'There is no application form on this page. Open the form first, often behind an “Apply” button.'); return; }
+  showNumbers(res.stats);
+  say(left || (filled && todo ? 'Filled. What is left for you is marked on the page.' : filled ? 'Filled. Look it over before you submit.'
+    : todo ? 'Nothing more could be filled from your profile. What is left for you is marked on the page.' : 'There was nothing left to fill. Look it over before you submit.'));
 });
-
-// Side panel must be opened synchronously inside the click (user-gesture rule),
-// so the window id is looked up ahead of time.
-let currentWindowId = null;
-chrome.windows.getCurrent().then((w) => { currentWindowId = w.id; });
 
 $('quickCopy').addEventListener('click', () => {
-  if (currentWindowId == null) return;
-  chrome.sidePanel.open({ windowId: currentWindowId })
-    .then(() => window.close())
-    .catch((err) => { $('heroSub').textContent = `Couldn't open Quick access: ${err.message}`; });
+  if (windowId == null) return;
+  chrome.sidePanel.open({ windowId }).then(() => window.close(), () => say(AGAIN));
 });
 
-$('settingsBtn').addEventListener('click', openDashboard);
-$('dashLink').addEventListener('click', openDashboard);
-$('profileCard').addEventListener('click', openDashboard);
-
-init().catch((err) => { $('heroSub').textContent = String(err?.message ?? err); });
-
-// Support: copy the page's form structure (labels, field ids, what Hasanify decided — no values).
+// For support: how the form of this page is built and what each field was taken for, without what is typed in it.
 $('diagLink').addEventListener('click', async () => {
-  const link = $('diagLink');
-  const res = await send('hasanify:collectDiagnostics');
-  if (!res?.ok) { link.textContent = res?.error ?? 'Could not read this page'; return; }
-  await navigator.clipboard.writeText(res.text);
-  link.textContent = 'Copied — paste it in your message';
+  const res = await send('hasanify:collectDiagnostics', { tabId }).catch(() => null);
+  const copied = !!res?.ok && await navigator.clipboard.writeText(res.text).then(() => true, () => false);
+  $('diagLink').textContent = copied ? 'Copied. Paste it in your message' : res?.ok ? 'Not copied. Please try again' : 'This page can’t be read';
 });
+
+for (const id of ['settingsBtn', 'dashLink', 'profileCard']) $(id).addEventListener('click', openDashboard);
+
+init().catch(() => say(AGAIN));

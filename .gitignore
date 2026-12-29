@@ -15,3 +15,6 @@ desktop.ini
 
 # Never commit personal data
 hasanify-profile*.json
+
+# Test tools
+node_modules/

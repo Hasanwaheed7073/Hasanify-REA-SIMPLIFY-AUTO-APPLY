@@ -33,6 +33,7 @@
     .quick:hover { background: #fff; border-color: var(--ink-2); }
     .quick:disabled { opacity: .6; cursor: default; }
     .quick svg { width: 15px; height: 15px; }
+    .quick kbd:empty { display: none; }
     .quick kbd { font: 500 10.5px var(--mono); padding: 1px 5px; border-radius: 2px; border: 1px solid var(--line-2); color: var(--muted); background: var(--paper); }
     .results { display: grid; grid-template-columns: 1fr 1fr; margin: 0 16px; border-bottom: 1px solid var(--line-2); }
     .results.hidden { display: none; }
@@ -43,8 +44,7 @@
     .res.ok b { color: var(--ok); }
     .res.warn b { color: var(--brand); }
 
-    .profile { display: flex; align-items: center; gap: 12px; margin: 0 16px; padding: 12px 0; border-bottom: 1px solid var(--line-2);
-      text-decoration: none; color: inherit; cursor: pointer; transition: background .15s; }
+    .profile { display: flex; align-items: center; gap: 12px; width: calc(100% - 32px); margin: 0 16px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line-2); background: none; text-align: left; }
     .profile:hover .txt b { text-decoration: underline; text-underline-offset: 3px; }
     .profile .txt { flex: 1; min-width: 0; }
     .profile .txt b { display: block; font-size: 13.5px; }
@@ -57,9 +57,9 @@
     .settings .switch-row b { font-size: 13px; font-weight: 500; }
 
     .foot { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px 13px; border-top: 1px solid var(--line-2); font: 11.5px var(--mono); color: var(--faint); }
-    .foot a { color: var(--brand); font: 600 12.5px var(--font); text-decoration: none; cursor: pointer; }
-    .foot a:hover { text-decoration: underline; text-underline-offset: 3px; }
-    .foot a.muted-link { color: var(--muted); font: 500 12px var(--font); }
+    .foot button { padding: 2px 3px; border: 0; border-radius: 3px; background: none; color: var(--brand); font: 600 12.5px var(--font); }
+    .foot button:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .foot .muted-link { color: var(--muted); font: 500 12px var(--font); }
   </style>
 </head>
 <body>
@@ -74,26 +74,26 @@
     <h2 id="heroTitle">Autofill your application</h2>
     <p id="heroSub">Fill every field Hasanify recognizes in one click.</p>
     <button class="fill" id="fill" data-icon-btn="bolt"><span id="fillText">Autofill this page</span></button>
-    <button class="quick" id="quickCopy" data-icon-btn="copy"><span>Quick access — my details</span><kbd>Alt+Shift+C</kbd></button>
+    <button class="quick" id="quickCopy" data-icon-btn="copy"><span>Quick access — my details</span><kbd id="shortcut"></kbd></button>
   </section>
 
   <div class="results hidden" id="results">
-    <div class="res ok"><b id="filled">0</b><span>fields filled</span></div>
+    <div class="res ok"><b id="filled">0</b><span id="filledWord">fields filled</span></div>
     <div class="res warn"><b id="todo">0</b><span>left for you</span></div>
   </div>
 
-  <a class="profile" id="profileCard">
-    <div class="ring" id="ring" data-v="0%" style="--size:42px"></div>
-    <div class="txt"><b id="profileTitle">Your profile</b><span id="profileHint"></span></div>
+  <button class="profile" id="profileCard">
+    <span class="ring" id="ring" data-v="0%" style="--size:42px"></span>
+    <span class="txt"><b id="profileTitle">Your profile</b><span id="profileHint"></span></span>
     <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6"/></svg>
-  </a>
+  </button>
 
   <div class="settings">
-    <div class="switch-row"><div><b>Autofill on job sites</b></div><label class="switch"><input type="checkbox" data-setting="autoFillOnKnownATS" /><i></i></label></div>
-    <div class="switch-row"><div><b>Show on-page assistant</b></div><label class="switch"><input type="checkbox" data-setting="showWidget" /><i></i></label></div>
+    <label class="switch-row"><b>Autofill on job sites</b><span class="switch"><input type="checkbox" data-setting="autoFillOnKnownATS" /><i></i></span></label>
+    <label class="switch-row"><b>Show on-page assistant</b><span class="switch"><input type="checkbox" data-setting="showWidget" /><i></i></span></label>
   </div>
 
-  <div class="foot"><a id="diagLink" class="muted-link" title="Copies the structure of this page's form (no personal values) to send for support">Copy diagnostics</a><a id="dashLink">Open dashboard</a></div>
+  <div class="foot"><button id="diagLink" class="muted-link" title="Copies the structure of this page's form (no personal values) to send for support">Copy diagnostics</button><button id="dashLink">Open dashboard</button></div>
 
   <script src="../shared/profile-schema.js"></script>
   <script src="../ui/icons.js"></script>

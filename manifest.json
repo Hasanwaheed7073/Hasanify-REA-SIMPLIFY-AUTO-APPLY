@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hasanify",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Autofill job applications (Workday, Greenhouse, Lever, Ashby, …) from your saved profile.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -18,7 +18,13 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["shared/profile-schema.js", "content.js", "ui/widget.js"],
+      "js": ["shared/profile-schema.js", "shared/address.js", "shared/memory.js", "shared/places.js", "shared/options.js", "shared/questions.js", "shared/recall.js", "shared/ai-rules.js", "shared/controls.js", "shared/calendar.js", "shared/page.js", "shared/filler.js", "shared/hands.js", "content.js", "ui/frames.js", "ui/widget.js"],
+      "match_about_blank": true,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["shared/starter.js"],
       "all_frames": true,
       "match_about_blank": true,
       "run_at": "document_idle"

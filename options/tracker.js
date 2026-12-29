@@ -1,16 +1,17 @@
 /**
  * Hasanify — Applications tracker (dashboard → Applications)
  * ---------------------------------------------------------------------------
- * Reads/writes `hasanify.applications`, the same list the side panel's
- * "Save application" uses and the content script appends to when you submit
- * a form Hasanify filled. Shows:
+ * Shows `hasanify.applications`, the list that also grows by itself when a form
+ * Hasanify filled is sent, and from the side panel. Every change goes to the
+ * background worker as what it is ("this entry: interview"), so nothing that
+ * happens at the same moment is lost. Shows:
  *   • a tally (today vs goal, this week, total, response rate)
  *   • applications per week for the last 8 weeks
  *   • follow-ups that are due
- *   • the full list: status, follow-up date, notes, delete; search + filter
+ *   • the full list: status, follow-up date, delete; below an entry its notes and what can be corrected in it; search + filter
  *   • CSV export and manual entry
  *
- * Runs after options.js and shares its globals ($, $$, toast).
+ * Runs after options.js and shares what is defined there.
  */
 'use strict';
 
@@ -20,13 +21,14 @@
   const STATUS = {
     saved: 'Saved', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', withdrawn: 'Withdrawn',
   };
+  const STEP = 100; // each row has its own list, date box and buttons: thousands of them take seconds
   let apps = [];
   let goal = 10;
-  let followUpDays = 7;
   let filter = 'all';
   let query = '';
+  let most = STEP;
   let openNotes = null;
-  let writing = false;
+  const drafts = new Map(); // id → { notes, company, title, url }: what is written there and isn't stored yet
 
   // ── helpers ───────────────────────────────────────────────────────────
   const when = (a) => a.appliedAt ?? a.savedAt ?? 0;
@@ -35,34 +37,34 @@
   const startOfWeek = (t) => { const d = new Date(startOfDay(t)); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); };
   const fmtDate = (t, opts = { month: 'short', day: 'numeric' }) => (t ? new Date(t).toLocaleDateString(undefined, opts) : '');
   const isoDay = (t) => { if (!t) return ''; const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const statusOf = (a) => a?.status || 'applied';
+  /** As it is stored: without blanks around it, and a link that was typed like "acme.com/jobs/7" is one. */
+  const tidy = (key, text) => { const t = text.trim(); return key === 'url' && t && !/^[a-z][a-z\d+.-]*:/i.test(t) ? `https://${t}` : t; };
   const applied = (a) => a.status && a.status !== 'saved';
-  const followUpDue = (a) => a.status === 'applied' && a.followUpAt && !a.followedUpAt && a.followUpAt <= Date.now() + DAY;
+  const { followUpDue, daysLater } = globalThis.HasanifySchema;
 
   async function load() {
     const { [APPS_KEY]: list = [], 'hasanify.settings': s = {} } = await chrome.storage.local.get([APPS_KEY, 'hasanify.settings']);
-    apps = Array.isArray(list) ? list : [];
+    apps = (Array.isArray(list) ? list : []).filter((a) => a && typeof a === 'object');
+    for (const a of apps) { const draft = drafts.get(a.id); for (const key in draft) if (tidy(key, draft[key]) === (a[key] ?? '')) delete draft[key]; }
     goal = Math.max(1, Number(s.dailyGoal) || 10);
-    followUpDays = Math.max(1, Number(s.followUpDays) || 7);
   }
 
-  async function save(msg) {
-    writing = true;
-    await chrome.storage.local.set({ [APPS_KEY]: apps });
-    writing = false;
-    render();
-    if (msg) toast(msg);
+  /** Ask the worker to change the list. What it became comes back through the storage. */
+  async function ask(what, extra, words) {
+    const res = await send(`hasanify:${what}Application`, extra);
+    if (!res.ok) { toast(res.error ?? 'Could not save this', true); load().then(render); } else if (words) toast(words);
+    return res.ok;
   }
-
-  function update(id, patch, msg) {
-    const a = apps.find((x) => x.id === id);
-    if (!a) return;
-    if (patch.status && patch.status !== a.status) {
-      (a.history ??= []).push({ status: patch.status, at: Date.now(), by: 'you' });
-      if (patch.status !== 'saved' && !a.appliedAt) a.appliedAt = Date.now();
-      if (patch.status === 'applied' && !a.followUpAt) a.followUpAt = Date.now() + followUpDays * DAY;
+  const update = (id, patch, words) => ask('change', { id, patch }, words);
+  /** A note is stored when the writer pauses. Everything else when the box is left, or the page is closed. */
+  let noteTimer = 0;
+  async function saveDrafts(words) {
+    clearTimeout(noteTimer);
+    for (const [id, draft] of [...drafts]) {
+      const a = apps.find((x) => x.id === id), patch = Object.fromEntries(Object.entries(draft).map(([key, text]) => [key, tidy(key, text)]).filter(([key, text]) => text !== (a?.[key] ?? '')));
+      if (a && Object.keys(patch).length) await update(id, patch, words);
     }
-    Object.assign(a, patch);
-    save(msg);
   }
 
   // ── tally + weekly bars ───────────────────────────────────────────────
@@ -91,9 +93,8 @@
   }
 
   function renderWeeks() {
-    const thisWeek = startOfWeek(Date.now());
-    const weeks = Array.from({ length: 8 }, (_, i) => thisWeek - (7 - i) * 7 * DAY);
-    const counts = weeks.map((w) => apps.filter((a) => applied(a) && when(a) >= w && when(a) < w + 7 * DAY).length);
+    const weeks = Array.from({ length: 8 }, (_, i) => { const d = new Date(startOfWeek(Date.now())); d.setDate(d.getDate() - (7 - i) * 7); return d.getTime(); }); // a week in which the clocks change isn't 7 × 24 hours
+    const counts = weeks.map((w, i) => apps.filter((a) => applied(a) && when(a) >= w && when(a) < (weeks[i + 1] ?? Infinity)).length);
     // Scale to the busiest week (room for the number on top); the weekly goal
     // (5 working days × daily goal) is drawn as a line only if it fits the scale.
     const weeklyGoal = goal * 5;
@@ -116,7 +117,7 @@
 
   // ── follow-ups ────────────────────────────────────────────────────────
   function renderFollowups() {
-    const due = apps.filter(followUpDue).sort((a, b) => a.followUpAt - b.followUpAt);
+    const due = apps.filter((a) => followUpDue(a)).sort((a, b) => a.followUpAt - b.followUpAt);
     $('#appFollowWrap').hidden = !due.length;
     $('#appFollowCount').textContent = due.length ? `${due.length} due` : '';
     $('#navFollowups').textContent = due.length ? `${due.length}` : '';
@@ -124,81 +125,112 @@
     box.replaceChildren(...due.slice(0, 8).map((a) => {
       const row = document.createElement('div');
       row.className = 'follow';
-      const days = Math.round((Date.now() - when(a)) / DAY);
+      const days = Math.round((startOfDay(Date.now()) - startOfDay(when(a))) / DAY);
       row.innerHTML = `<div class="follow-txt"><b></b><span></span></div>
         <button class="btn btn-sm" data-act="done">Followed up</button>
         <button class="btn btn-sm btn-ghost" data-act="later">In 3 days</button>`;
       row.querySelector('b').textContent = `${a.company || 'Unknown company'} — ${a.title || 'role'}`;
-      row.querySelector('span').textContent = `Applied ${days} day${days === 1 ? '' : 's'} ago, no reply recorded yet.`;
+      Object.assign(row, { role: 'group', ariaLabel: a.company || 'Unknown company' });
+      row.querySelector('span').textContent = `Applied ${days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`}, no reply recorded yet.`;
       row.querySelector('[data-act="done"]').addEventListener('click', () => update(a.id, { followedUpAt: Date.now() }, 'Marked as followed up'));
-      row.querySelector('[data-act="later"]').addEventListener('click', () => update(a.id, { followUpAt: Date.now() + 3 * DAY }, 'Reminder moved 3 days'));
+      row.querySelector('[data-act="later"]').addEventListener('click', () => update(a.id, { followUpAt: daysLater(Date.now(), 3) }, 'Reminder moved 3 days'));
       return row;
     }));
   }
 
   // ── the list ──────────────────────────────────────────────────────────
+  const fresh = new WeakMap(); // row → shows how these are now. They change while somebody types in the row, so they are no reason to draw it anew.
+  const TYPED = { company: undefined, title: undefined, url: undefined, notes: undefined, appliedAt: undefined, followUpAt: undefined, followedUpAt: undefined };
   function renderTable() {
     const q = query.trim().toLowerCase();
-    const rows = apps
-      .filter((a) => filter === 'all' || a.status === filter || (filter === 'applied' && !a.status))
+    const list = apps
+      .filter((a) => filter === 'all' || statusOf(a) === filter)
       .filter((a) => !q || `${a.company} ${a.title} ${a.url}`.toLowerCase().includes(q))
       .sort((a, b) => when(b) - when(a));
-    $('#appCount').textContent = apps.length ? `${rows.length} of ${apps.length}` : '';
+    $('#appCount').textContent = apps.length ? `${list.length} of ${apps.length}` : '';
+    $('#appMore').hidden = list.length <= most;
+    $('#appMore').textContent = `Show more (${list.length - most} left)`;
     const table = $('#appTable');
-    table.replaceChildren();
-    if (!rows.length && apps.length) table.dataset.emptyNow = 'Nothing matches this filter.';
+    if (!list.length && apps.length) table.dataset.emptyNow = 'Nothing matches this filter.';
     else delete table.dataset.emptyNow;
-
-    for (const a of rows) {
-      const row = document.createElement('div');
-      row.className = `app-row s-${a.status || 'applied'}`;
+    rows(table, list.slice(0, most).map((a) => ({ a: { ...a, ...TYPED }, open: openNotes === a.id })), (r) => r.a.id, ({ a, open }) => {
+      const row = document.createElement('div'), now = () => apps.find((x) => x.id === a.id) ?? a;
+      row.className = `app-row s-${statusOf(a)}`;
+      row.role = 'group';
       row.innerHTML = `
         <span class="app-date"></span>
         <div class="app-main"><a class="app-co" target="_blank" rel="noopener"></a><span class="app-meta"></span></div>
         <select class="app-status" aria-label="Status"></select>
-        <input class="app-follow" type="date" aria-label="Follow up on" title="Follow up on" />
+        <div class="app-when"><input class="app-follow" type="date" aria-label="Follow up on" title="Follow up on" /></div>
         <div class="app-acts">
-          <button class="btn btn-sm btn-ghost" data-act="notes" title="Notes">Notes</button>
-          <button class="btn btn-sm btn-danger-ghost" data-act="del" title="Delete">×</button>
+          <button class="btn btn-sm btn-ghost" data-act="notes" title="Notes, and what can be corrected">Details</button>
+          <button class="btn btn-sm btn-danger-ghost" data-act="del" title="Delete" aria-label="Delete">×</button>
         </div>`;
-      row.querySelector('.app-date').textContent = fmtDate(when(a));
-      const link = row.querySelector('.app-co');
-      link.textContent = a.company || 'Unknown company';
-      if (a.url) link.href = a.url; else link.removeAttribute('href');
-      row.querySelector('.app-meta').textContent = [a.title, a.resume ? `resume: ${a.resume}` : '', a.source === 'auto' ? 'logged on submit' : '', a.notes ? '✎ notes' : '']
-        .filter(Boolean).join(' · ');
+      const link = row.querySelector('.app-co'), del = row.querySelector('[data-act="del"]'), more = row.querySelector('[data-act="notes"]');
+      const paints = [() => {
+        const { company, title, url, notes } = now();
+        row.querySelector('.app-date').textContent = fmtDate(when(now()));
+        link.textContent = company || 'Unknown company';
+        if (/^https?:/i.test(url)) link.href = url; else link.removeAttribute('href');
+        row.querySelector('.app-meta').textContent = [title, a.resume ? `resume: ${a.resume}` : '', a.source === 'auto' ? 'logged on submit' : '', notes && !open ? '✎ notes' : ''].filter(Boolean).join(' · ');
+        row.ariaLabel = [link.textContent, title].filter(Boolean).join(', ');
+      }];
 
       const sel = row.querySelector('.app-status');
+      let byKey = false, timer = 0;
       for (const [v, label] of Object.entries(STATUS)) sel.append(new Option(label, v));
-      sel.value = a.status || 'applied';
-      sel.addEventListener('change', () => update(a.id, { status: sel.value }, `Status: ${STATUS[sel.value]}`));
+      sel.value = statusOf(a);
+      const choose = () => { clearTimeout(timer); timer = 0; if (sel.value !== statusOf(now())) update(a.id, { status: sel.value }, `Status: ${STATUS[sel.value]}`); };
+      // An arrow key goes to the next choice and reports it at once: the one that counts is where they stop.
+      sel.addEventListener('keydown', () => { byKey = true; });
+      sel.addEventListener('pointerdown', () => { byKey = false; });
+      sel.addEventListener('change', () => { clearTimeout(timer); if (byKey) timer = setTimeout(choose, 700); else choose(); });
+      sel.addEventListener('blur', () => { if (timer) choose(); });
 
       const fu = row.querySelector('.app-follow');
-      fu.value = isoDay(a.followUpAt);
-      fu.disabled = a.status !== 'applied';
-      fu.addEventListener('change', () => update(a.id, { followUpAt: fu.value ? new Date(`${fu.value}T09:00`).getTime() : null, followedUpAt: null }, 'Follow-up date saved'));
+      fu.disabled = statusOf(a) !== 'applied';
+      paints.push(bindDate(fu, { about: now, read: () => isoDay(now().followUpAt), write: (v) => update(a.id, { followUpAt: v ? new Date(`${v}T09:00`).getTime() : null, followedUpAt: null }, 'Follow-up date saved') }));
 
-      row.querySelector('[data-act="del"]').addEventListener('click', () => {
-        if (!confirm(`Delete ${a.company || 'this application'} from your tracker?`)) return;
-        apps = apps.filter((x) => x.id !== a.id);
-        save('Application deleted');
+      del.addEventListener('click', () => {
+        if (confirm(`Delete ${now().company || 'this application'} from your tracker?`)) ask('remove', { id: a.id }, 'Application deleted');
       });
-      row.querySelector('[data-act="notes"]').addEventListener('click', () => { openNotes = openNotes === a.id ? null : a.id; renderTable(); });
+      more.ariaExpanded = String(open);
+      more.addEventListener('click', () => { openNotes = openNotes === a.id ? null : a.id; renderTable(); $('.app-notes textarea', table)?.focus(); });
+      if (open) row.append(details(a, now, paints));
+      const paint = () => { for (const p of paints) p(); };
+      fresh.set(row, paint);
+      paint();
+      return row;
+    });
+    for (const row of table.children) fresh.get(row)();
+  }
 
-      if (openNotes === a.id) {
-        const box = document.createElement('div');
-        box.className = 'app-notes';
-        box.innerHTML = '<textarea placeholder="Recruiter name, interview dates, salary discussed…"></textarea><div class="app-history"></div>';
-        const ta = box.querySelector('textarea');
-        ta.value = a.notes ?? '';
-        ta.addEventListener('change', () => update(a.id, { notes: ta.value.trim() }, 'Notes saved'));
-        box.querySelector('.app-history').textContent = (a.history ?? [])
-          .map((h) => `${fmtDate(h.at)} ${STATUS[h.status] ?? h.status}${h.by === 'auto' ? ' (auto)' : ''}`).join('  →  ');
-        row.append(box);
-        setTimeout(() => ta.focus(), 0);
-      }
-      table.append(row);
+  /** Below an entry: its notes, what may have been read wrong from the page, and what became of it. */
+  function details(a, now, paints) {
+    const box = document.createElement('div');
+    box.className = 'app-notes';
+    box.innerHTML = `<textarea data-field="notes" aria-label="Notes" placeholder="Recruiter name, interview dates, salary discussed…"></textarea>
+      <div class="app-edit">
+        <label class="field"><span>Company</span><input data-field="company" /></label>
+        <label class="field"><span>Role</span><input data-field="title" /></label>
+        <label class="field"><span>Job link</span><input data-field="url" /></label>
+        <label class="field"><span>Applied on</span><input type="date" data-field="appliedAt" /></label>
+      </div>
+      <div class="app-history"></div>`;
+    const day = box.querySelector('[type="date"]');
+    for (const el of $$('textarea, input:not([type="date"])', box)) {
+      const key = el.dataset.field;
+      paints.push(bindText(el, { about: now, read: () => drafts.get(a.id)?.[key] ?? now()[key], write: (text) => {
+        drafts.set(a.id, { ...drafts.get(a.id), [key]: text });
+        if (key === 'notes') { clearTimeout(noteTimer); noteTimer = setTimeout(saveDrafts, 800); }
+      } }));
+      el.addEventListener('change', () => saveDrafts(key === 'notes' ? 'Notes saved' : 'Saved'));
     }
+    if (applied(a)) paints.push(bindDate(day, { about: now, read: () => isoDay(when(now())), write: (v) => update(a.id, { appliedAt: v ? new Date(`${v}T12:00`).getTime() : null }, 'Date saved') }));
+    else day.closest('label').remove(); // it gets its date when it is sent
+    box.querySelector('.app-history').textContent = (a.history ?? [])
+      .map((h) => `${fmtDate(h.at)} ${STATUS[h.status] ?? h.status}${h.by === 'auto' ? ' (auto)' : ''}`).join('  →  ');
+    return box;
   }
 
   function render() {
@@ -211,51 +243,51 @@
   // ── CSV ───────────────────────────────────────────────────────────────
   function exportCsv() {
     const cols = ['Date applied', 'Company', 'Role', 'Status', 'Follow up', 'Resume', 'Link', 'Notes'];
-    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    // A cell that begins like a formula is run by Excel, and a job page can call itself anything.
+    const esc = (v) => `"${String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
     const lines = [cols.join(',')].concat([...apps].sort((a, b) => when(b) - when(a)).map((a) => [
       isoDay(when(a)), a.company, a.title, STATUS[a.status] ?? 'Applied', isoDay(a.followUpAt), a.resume, a.url, a.notes,
     ].map(esc).join(',')));
-    const blob = new Blob([`﻿${lines.join('\r\n')}`], { type: 'text/csv' });
-    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `hasanify-applications-${isoDay(Date.now())}.csv` });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    download(`\uFEFF${lines.join('\r\n')}`, 'text/csv', `hasanify-applications-${isoDay(Date.now())}.csv`); // the mark tells Excel it is UTF-8
   }
 
   // ── wiring ────────────────────────────────────────────────────────────
-  for (const b of $$('#appFilter button')) {
-    b.addEventListener('click', () => {
-      filter = b.dataset.filter;
-      for (const x of $$('#appFilter button')) x.setAttribute('aria-pressed', String(x === b));
-      renderTable();
-    });
+  function pick(which) {
+    filter = which;
+    most = STEP;
+    for (const b of $$('#appFilter button')) b.setAttribute('aria-pressed', String(b.dataset.filter === which));
+    renderTable();
   }
-  $('#appSearch').addEventListener('input', (e) => { query = e.target.value; renderTable(); });
+  for (const b of $$('#appFilter button')) b.addEventListener('click', () => pick(b.dataset.filter));
+  let searchTimer = 0;
+  $('#appSearch').addEventListener('input', (e) => {
+    query = e.target.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { most = STEP; renderTable(); }, 150);
+  });
+  $('#appMore').addEventListener('click', () => { most += STEP; renderTable(); });
   $('#appExportBtn').addEventListener('click', () => (apps.length ? exportCsv() : toast('Nothing to export yet', true)));
-  $('#appAddBtn').addEventListener('click', () => { $('#appAddForm').hidden = false; $('#appAddForm [name=company]').focus(); });
-  $('#appAddCancel').addEventListener('click', () => { $('#appAddForm').hidden = true; });
-  $('#appAddForm').addEventListener('submit', (e) => {
+
+  const form = $('#appAddForm'), { company } = form.elements;
+  const close = () => { form.hidden = true; $('#appAddBtn').focus(); };
+  $('#appAddBtn').addEventListener('click', () => { form.hidden = false; company.focus(); });
+  $('#appAddCancel').addEventListener('click', close);
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const f = new FormData(e.target);
-    const now = Date.now();
-    const status = f.get('status');
-    apps.push({
-      id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
-      company: String(f.get('company')).trim(), title: String(f.get('title')).trim(), url: String(f.get('url')).trim(),
-      status, savedAt: now, appliedAt: status === 'saved' ? undefined : now, source: 'manual',
-      followUpAt: status === 'applied' ? now + followUpDays * DAY : undefined,
-      history: [{ status, at: now, by: 'you' }],
-    });
-    e.target.reset();
-    e.target.hidden = true;
-    save('Application added');
+    const app = Object.fromEntries([...new FormData(form)].map(([key, text]) => [key, tidy(key, text)]));
+    if (!app.company) { toast('Enter the company first', true); company.focus(); return; }
+    if (!(await ask('add', { app }, 'Application added'))) return;
+    form.reset();
+    close();
+    $('#appSearch').value = query = '';
+    pick('all'); // where the new one can be seen
   });
 
-  // Live: applications logged in other tabs / the side panel appear immediately.
+  // Changed here, logged on an application page, saved in the side panel: it all comes back this way.
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || writing) return;
-    if (APPS_KEY in changes || 'hasanify.settings' in changes) load().then(render);
+    if (area === 'local' && (APPS_KEY in changes || 'hasanify.settings' in changes)) load().then(render);
   });
+  addEventListener('pagehide', () => { finish(); saveDrafts(); });
 
-  globalThis.HasanifyTracker = { refresh: () => load().then(render) };
-  load().then(render);
+  drawings.push(load().then(render));
 })();

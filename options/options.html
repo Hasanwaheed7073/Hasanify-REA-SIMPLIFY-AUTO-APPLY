@@ -34,6 +34,7 @@
         <a href="#skills" data-icon="spark">Skills</a>
         <a href="#authorization" data-icon="shield">Work authorization</a>
         <a href="#preferences" data-icon="sliders">Preferences</a>
+        <a href="#common" data-icon="check">Common questions</a>
         <a href="#eeo" data-icon="heart">Voluntary identification</a>
         <a href="#documents" data-icon="file">Resume &amp; documents</a>
         <a href="#answers" data-icon="chat">Custom answers</a>
@@ -42,11 +43,16 @@
         <a href="#settings" data-icon="gear">Settings</a>
       </nav>
 
-      <div class="save-state" id="saveState"><i></i><span>All changes saved</span></div>
+      <div class="save-state" id="saveState" role="status"><i></i><span>All changes saved</span></div>
     </aside>
 
     <!-- ─── Main ─────────────────────────────────────────────────── -->
     <main class="main">
+      <div class="failed" role="alert">
+        <h1>Your profile can’t be loaded right now</h1>
+        <p>Nothing is lost. Load this page again. If that doesn’t help, close Chrome and open it once more.</p>
+        <button class="btn btn-primary" id="reloadBtn">Load again</button>
+      </div>
       <header class="page-head">
         <div>
           <h1 id="greeting">Your profile</h1>
@@ -82,12 +88,12 @@
           <div class="followups" id="appFollowups"></div>
         </div>
 
-        <div class="subhead">All applications <span class="learn-stats" id="appCount"></span></div>
+        <div class="subhead">All applications <span class="learn-stats" id="appCount" role="status"></span></div>
         <form class="app-add" id="appAddForm" hidden>
-          <input class="input" name="company" placeholder="Company" required />
-          <input class="input" name="title" placeholder="Role" />
-          <input class="input" name="url" placeholder="Job link (optional)" />
-          <select class="input" name="status">
+          <input class="input" name="company" placeholder="Company" aria-label="Company" required />
+          <input class="input" name="title" placeholder="Role" aria-label="Role" />
+          <input class="input" name="url" placeholder="Job link (optional)" aria-label="Job link (optional)" />
+          <select class="input" name="status" aria-label="Status">
             <option value="applied">Applied</option><option value="saved">Saved</option><option value="interview">Interview</option>
             <option value="offer">Offer</option><option value="rejected">Rejected</option><option value="withdrawn">Withdrawn</option>
           </select>
@@ -95,17 +101,19 @@
           <button class="btn btn-sm btn-ghost" type="button" id="appAddCancel">Cancel</button>
         </form>
         <div class="app-tools">
-          <div class="missed-filter" id="appFilter">
+          <div class="missed-filter" id="appFilter" role="group" aria-label="Show applications">
             <button data-filter="all" aria-pressed="true">All</button>
             <button data-filter="applied" aria-pressed="false">Applied</button>
             <button data-filter="interview" aria-pressed="false">Interview</button>
             <button data-filter="offer" aria-pressed="false">Offer</button>
             <button data-filter="rejected" aria-pressed="false">Rejected</button>
+            <button data-filter="withdrawn" aria-pressed="false">Withdrawn</button>
             <button data-filter="saved" aria-pressed="false">Saved</button>
           </div>
-          <input class="input app-search" id="appSearch" type="search" placeholder="Search company or role" autocomplete="off" />
+          <input class="input app-search" id="appSearch" type="search" placeholder="Search company or role" aria-label="Search company or role" autocomplete="off" />
         </div>
         <div class="app-table" id="appTable" data-empty="No applications yet. Submit one on a form Hasanify filled, or add one by hand."></div>
+        <button class="btn btn-sm app-more" id="appMore" hidden></button>
       </section>
 
       <!-- AI profile builder -->
@@ -124,7 +132,7 @@
               <div class="step-title">Copy the prompt</div>
               <p class="step-text">It teaches the AI Hasanify's exact profile format and the rules to follow.</p>
               <div class="prompt-box">
-                <pre id="aiPrompt" tabindex="0"></pre>
+                <pre id="aiPrompt" tabindex="0" role="region" aria-label="The prompt"></pre>
                 <div class="prompt-fade"></div>
               </div>
               <div class="step-actions">
@@ -155,10 +163,10 @@
             <div class="step-body">
               <div class="step-title">Paste the AI's final answer</div>
               <p class="step-text">Paste the whole reply — Hasanify finds the profile inside it, fixes common formatting slips, and shows you a preview before importing.</p>
-              <div class="field"><textarea id="aiPaste" rows="6" placeholder="Paste the AI's final message here (the one with the ```json block)…"></textarea></div>
+              <div class="field"><textarea id="aiPaste" rows="6" aria-label="The AI’s final answer" placeholder="Paste the AI's final message here (the one with the ```json block)…"></textarea></div>
               <div class="step-actions">
                 <button class="btn" id="aiCheck" data-icon-btn="check">Check profile</button>
-                <span class="ai-status" id="aiStatus"></span>
+                <span class="ai-status" id="aiStatus" role="status"></span>
               </div>
 
               <div class="ai-preview" id="aiPreview" hidden>
@@ -167,7 +175,7 @@
                   <div><b id="aiPreviewTitle"></b><span id="aiPreviewSub"></span></div>
                 </div>
                 <div class="ai-stats" id="aiStats"></div>
-                <div class="ai-notes" id="aiNotes"></div>
+                <ul class="ai-notes" id="aiNotes"></ul>
                 <div class="step-actions">
                   <button class="btn btn-primary" id="aiImport" data-icon-btn="download"><span>Import into Hasanify</span></button>
                   <button class="btn btn-ghost" id="aiCancel">Cancel</button>
@@ -219,12 +227,14 @@
           <label class="field"><span>Personal website</span><input type="url" data-path="links.website" /></label>
           <label class="field"><span>X / Twitter <small>optional</small></span><input type="url" data-path="links.twitter" /></label>
         </div>
+        <div class="subhead row">Other links <button class="btn btn-sm btn-ghost" data-add="links" data-icon-btn="plus">Add</button></div>
+        <div class="repeat compact" data-list="links"></div>
       </section>
 
       <!-- Experience -->
       <section class="card" id="experience">
         <div class="card-head row">
-          <div><h2>Experience</h2><p>Most recent first. The top entry is used as your current company &amp; title.</p></div>
+          <div><h2>Experience</h2><p>Most recent first. When a form asks for your current company and title, it gets the job where you still work, or your latest one.</p></div>
           <button class="btn btn-sm" data-add="experience" data-icon-btn="plus">Add experience</button>
         </div>
         <div class="repeat" data-list="experience"></div>
@@ -261,6 +271,7 @@
           <label class="field"><span>Citizenship</span><input data-path="workAuthorization.citizenship" /></label>
           <label class="field"><span>Security clearance <small>optional</small></span><input data-path="workAuthorization.securityClearance" placeholder="None" /></label>
         </div>
+        <div class="field mt"><span>Other countries where you may work without sponsorship <small>optional</small></span><div class="chips" data-chips="workAuthorization.countries" data-placeholder="e.g. Canada, Ireland"></div></div>
       </section>
 
       <!-- Preferences -->
@@ -269,12 +280,53 @@
         <div class="grid">
           <label class="field"><span>Desired salary</span><input data-path="preferences.desiredSalary" placeholder="120000" /></label>
           <label class="field"><span>Currency</span><input data-path="preferences.salaryCurrency" placeholder="USD" /></label>
+          <label class="field"><span>These amounts are</span><select data-path="preferences.salaryPeriod" data-options="=per year|month=per month|week=per week|day=per day|hour=per hour"></select></label>
+          <label class="field"><span>Present salary <small>optional, only used when a form asks for it</small></span><input data-path="preferences.currentSalary" /></label>
+          <label class="field"><span>Kind of employment</span><select data-path="preferences.employmentType" data-options="=Ask me|Full-time|Part-time|Contract|Temporary|Internship"></select></label>
           <label class="field"><span>Earliest start date</span><input type="date" data-path="preferences.earliestStartDate" /></label>
           <label class="field"><span>Notice period</span><input data-path="preferences.noticePeriod" placeholder="2 weeks" /></label>
           <label class="field"><span>How did you hear about us? <small>default answer</small></span><input data-path="preferences.howDidYouHear" /></label>
         </div>
         <div class="qa mt">
           <div class="qa-row"><span>Are you willing to relocate?</span><div class="seg" data-bool="preferences.willingToRelocate"></div></div>
+        </div>
+      </section>
+
+      <!-- Common questions -->
+      <section class="card" id="common">
+        <div class="card-head"><h2>Common questions</h2><p>Employers ask these again and again. Answer them once and Hasanify fills them in for you. Whatever says “Ask me” is left for you on every application.</p></div>
+        <div data-none="Ask me">
+          <div class="subhead first">Where and when you can work</div>
+          <div class="qa">
+            <div class="qa-row"><span>Can you work in an office, all week or on hybrid days?</span><div class="seg" data-bool="screening.onsite"></div></div>
+            <label class="field qa-more" data-when="screening.onsite"><span>How many days a week, at most?</span><select data-path="screening.onsiteDays" data-options="=Any number|1=1 day|2=2 days|3=3 days|4=4 days"></select></label>
+            <div class="qa-row"><span>Can you work from home?</span><div class="seg" data-bool="screening.remote"></div></div>
+            <div class="qa-row"><span>Can you travel for work?</span><div class="seg" data-bool="screening.travel"></div></div>
+            <label class="field qa-more" data-when="screening.travel"><span>How much of the time, at most?</span><select data-path="screening.travelShare" data-options="=Ask me above 25%|10%|25%|50%|75%|100%"></select></label>
+            <div class="qa-row"><span>Can you work on weekends and holidays?</span><div class="seg" data-bool="screening.weekends"></div></div>
+            <div class="qa-row"><span>Can you work evenings, nights or changing shifts?</span><div class="seg" data-bool="screening.nights"></div></div>
+            <div class="qa-row"><span>Can you be on call or work overtime?</span><div class="seg" data-bool="screening.onCall"></div></div>
+          </div>
+          <div class="subhead">Driving and checks</div>
+          <div class="qa">
+            <div class="qa-row"><span>Do you have a valid driver’s license?</span><div class="seg" data-bool="screening.driversLicense"></div></div>
+            <div class="qa-row"><span>Do you have your own car?</span><div class="seg" data-bool="screening.ownVehicle"></div></div>
+            <div class="qa-row"><span>May employers contact the one you work for now?</span><div class="seg" data-bool="screening.contactEmployer"></div></div>
+            <div class="qa-row"><span>Do you agree to background and reference checks?</span><div class="seg" data-bool="screening.backgroundCheck"></div></div>
+            <div class="qa-row"><span>Do you agree to a drug test?</span><div class="seg" data-bool="screening.drugTest"></div></div>
+            <div class="qa-row" data-answers="true|null"><span>Can you do the essential duties of the jobs you apply for, with or without adjustments?</span><div class="seg" data-bool="screening.essentialFunctions"></div></div>
+          </div>
+          <div class="subhead">Things that don’t apply to you</div>
+          <p class="qa-note">Choose “No” only where it is simply true. If there is something to explain, leave “Ask me”: that answer should be in your own words. Hasanify never tells an AI about these.</p>
+          <div class="qa" data-answers="false|null">
+            <div class="qa-row"><span>Are you bound by a non-compete or a similar agreement?</span><div class="seg" data-bool="screening.nonCompete"></div></div>
+            <div class="qa-row"><span>Do you have relatives at the companies you apply to?</span><div class="seg" data-bool="screening.relatives"></div></div>
+            <div class="qa-row"><span>Are you or a close relative a government official?</span><div class="seg" data-bool="screening.governmentOfficial"></div></div>
+            <div class="qa-row"><span>Do you have a side business or another conflict of interest?</span><div class="seg" data-bool="screening.outsideBusiness"></div></div>
+            <div class="qa-row"><span>Have you ever been convicted of a crime?</span><div class="seg" data-bool="screening.convicted"></div></div>
+            <div class="qa-row"><span>Have you ever been fired or asked to resign?</span><div class="seg" data-bool="screening.dismissed"></div></div>
+            <div class="qa-row"><span>Do you need adjustments for applying or for interviews?</span><div class="seg" data-bool="screening.accommodation"></div></div>
+          </div>
         </div>
       </section>
 
@@ -285,7 +337,8 @@
           <label class="field"><span>Gender</span><select data-path="diversity.gender" data-options="Male|Female|Non-binary|Decline to self-identify"></select></label>
           <label class="field"><span>Hispanic or Latino</span><select data-path="diversity.hispanicOrLatino" data-options="Yes|No|Decline to self-identify"></select></label>
           <label class="field"><span>Race / ethnicity</span><select data-path="diversity.race" data-options="American Indian or Alaska Native|Asian|Black or African American|Native Hawaiian or Other Pacific Islander|White|Two or More Races|Decline to self-identify"></select></label>
-          <label class="field"><span>Veteran status</span><select data-path="diversity.veteranStatus" data-options="I am a protected veteran|I am not a protected veteran|Decline to self-identify"></select></label>
+          <label class="field"><span>More about your origin <small>optional, for longer lists</small></span><input data-path="diversity.raceDetail" placeholder="e.g. Vietnamese" /></label>
+          <label class="field"><span>Veteran status</span><select data-path="diversity.veteranStatus" data-options="I am a protected veteran|I am a veteran, but not a protected veteran|I have never served in the military|I am not a protected veteran|Decline to self-identify"></select></label>
           <label class="field"><span>Disability</span><select data-path="diversity.disabilityStatus" data-options="Yes, I have a disability|No, I do not have a disability|Decline to self-identify"></select></label>
           <label class="field"><span>Sexual orientation</span><select data-path="diversity.sexualOrientation" data-options="Heterosexual|Gay|Lesbian|Bisexual|Asexual|Queer|Decline to self-identify"></select></label>
           <label class="field"><span>Transgender</span><select data-path="diversity.transgender" data-options="Yes|No|Decline to self-identify"></select></label>
@@ -333,8 +386,8 @@
         </div>
 
         <div class="subhead">Saved resume</div>
-        <div class="dropzone" id="dropzone" tabindex="0">
-          <input type="file" id="resumeInput" accept=".pdf,.doc,.docx" hidden />
+        <div class="dropzone" data-file="resume" tabindex="0">
+          <input type="file" accept=".pdf,.doc,.docx,.rtf,.txt" hidden />
           <div class="dz-empty">
             <div class="dz-icon" data-icon="upload"></div>
             <b>Drop your resume here</b>
@@ -342,9 +395,9 @@
           </div>
           <div class="dz-file">
             <div class="file-badge">PDF</div>
-            <div class="file-meta"><b id="resumeName"></b><span id="resumeSize"></span></div>
-            <button class="btn btn-sm" id="resumeReplace">Replace</button>
-            <button class="btn btn-sm btn-danger-ghost" id="resumeRemove">Remove</button>
+            <div class="file-meta"><b data-name></b><span data-size></span></div>
+            <button class="btn btn-sm" data-replace>Replace</button>
+            <button class="btn btn-sm btn-danger-ghost" data-forget>Remove</button>
           </div>
         </div>
         <label class="field mt"><span>Cover letter <small>used for cover-letter text boxes</small></span>
@@ -355,7 +408,7 @@
       <!-- Custom answers -->
       <section class="card" id="answers">
         <div class="card-head row">
-          <div><h2>Custom answers</h2><p>Teach Hasanify answers to recurring questions. Matched by phrase in the question label.</p></div>
+          <div><h2>Custom answers</h2><p>Your answers to questions that come up again and again. Hasanify fills one in when its words are in the question.</p></div>
           <button class="btn btn-sm" data-add="customAnswers" data-icon-btn="plus">Add answer</button>
         </div>
         <div class="repeat" data-list="customAnswers"></div>
@@ -392,10 +445,11 @@
         <p class="fineprint">Never learned: passwords, ID/SSN numbers, payment details, signatures, captchas and consent checkboxes. Company names are replaced with <code>{company}</code> so one answer works for every employer.</p>
 
         <div class="subhead row">Missed questions <span class="learn-stats" id="learnStats"></span></div>
-        <div class="missed-filter" id="missedFilter">
+        <div class="missed-filter" id="missedFilter" role="group" aria-label="Show questions">
           <button data-filter="open" aria-pressed="true">Not answered</button>
-          <button data-filter="learned" aria-pressed="false">Learned</button>
+          <button data-filter="learned" aria-pressed="false">Answered</button>
           <button data-filter="all" aria-pressed="false">All</button>
+          <button data-filter="ignored" aria-pressed="false">Ignored</button>
         </div>
         <div class="missed-list" id="missedList"></div>
       </section>
@@ -421,27 +475,30 @@
       <section class="card" id="settings">
         <div class="card-head"><h2>Settings</h2></div>
         <div class="switch-row"><div><b>Show assistant on job pages</b><span>Floating Hasanify button on application forms.</span></div><label class="switch"><input type="checkbox" data-setting="showWidget" /><i></i></label></div>
-        <div class="switch-row"><div><b>Autofill automatically on known ATS sites</b><span>Workday, Greenhouse, Lever, Ashby and others fill as soon as the form loads.</span></div><label class="switch"><input type="checkbox" data-setting="autoFillOnKnownATS" /><i></i></label></div>
+        <div class="switch-row"><div><b>Autofill on job sites</b><span>On job boards like Workday, Greenhouse, Lever and Ashby, a form is filled as soon as it opens. On an employer’s own career page you press Autofill the first time, and from then on it goes by itself there, too.</span></div><label class="switch"><input type="checkbox" data-setting="autoFillOnKnownATS" /><i></i></label></div>
         <div class="switch-row"><div><b>Overwrite existing values</b><span>Replace what's already in a field instead of skipping it.</span></div><label class="switch"><input type="checkbox" data-setting="overwriteExisting" /><i></i></label></div>
         <div class="switch-row"><div><b>Highlight filled fields</b><span>Green outline on fields Hasanify filled; amber on fields it wasn't sure about.</span></div><label class="switch"><input type="checkbox" data-setting="highlightFields" /><i></i></label></div>
         <div class="switch-row"><div><b>Check before I submit</b><span>When you click Submit, Hasanify looks for empty required fields, answers it wasn't sure about, and answers or files that name a different company.</span></div><label class="switch"><input type="checkbox" data-setting="preSubmitCheck" /><i></i></label></div>
 
         <div class="subhead">AI assist <span class="pill-soft">optional · your own API key</span></div>
-        <div class="switch-row"><div><b>Use AI for questions the rules can't answer</b><span>Understands questions phrased in unexpected ways and picks the right option from dropdowns (e.g. “3–5 years”, “Bachelor's or equivalent”). Answers come only from your profile; AI-filled fields are always marked amber for you to check.</span></div><label class="switch"><input type="checkbox" data-setting="aiAssist" /><i></i></label></div>
+        <div class="switch-row"><div><b>Use AI for questions Hasanify can’t answer</b><span>It understands questions that are asked in unusual ways, and finds the right choice in a list (like “3–5 years” or “Bachelor’s or equivalent”). Answers come only from your profile, and every field it fills is marked amber for you to check.</span></div><label class="switch"><input type="checkbox" data-setting="aiAssist" /><i></i></label></div>
         <div class="ai-config" id="aiConfig">
           <div class="grid">
             <label class="field"><span>Provider</span><select id="aiProvider"></select></label>
             <label class="field"><span>Model</span><input id="aiModel" placeholder="" autocomplete="off" spellcheck="false" /></label>
             <label class="field span-2"><span>API key</span><input id="aiKey" type="password" placeholder="Paste your API key" autocomplete="off" spellcheck="false" /></label>
-            <label class="field span-2" id="aiBaseRow" hidden><span>Base URL (OpenAI-compatible)</span><input id="aiBaseUrl" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false" /></label>
+            <label class="field span-2" id="aiBaseRow" hidden><span>Address of your AI server</span><input id="aiBaseUrl" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false" /></label>
           </div>
           <div class="row-end ai-actions">
-            <span class="ai-status" id="aiStatus"></span>
+            <span class="ai-status" id="aiKeyStatus" role="status"></span>
             <button class="btn btn-sm btn-ghost" id="aiClearKey" hidden>Remove key</button>
             <button class="btn btn-sm" id="aiTest">Test connection</button>
             <button class="btn btn-sm btn-primary" id="aiSave">Save</button>
           </div>
-          <p class="fineprint">Your key is stored only in this browser and used only by Hasanify's background worker — job sites never see it. Sent to your provider: the questions Hasanify couldn't answer, their options, and your profile (without your resume, cover letter or diversity answers).</p>
+          <p class="fineprint">Your key is kept in this browser and goes only to its own provider. Web pages can’t read it.</p>
+          <p class="fineprint"><b>On a form</b> your provider gets the question with its choices, the job, and what can help to answer it: your city, work history, education, skills, when and how you can work, and earlier answers that fit.</p>
+          <p class="fineprint"><b>In the chat</b> of the side panel it also gets what you write there, your name and your links, the question you clicked last, your saved cover letter when you ask for a letter, and the words of the page when “Read this page” is on.</p>
+          <p class="fineprint"><b>Hasanify never sends</b> your e-mail address, phone number, street, files, what you earn, or anything about who you are (like gender, origin or health).</p>
         </div>
       </section>
 
@@ -456,8 +513,8 @@
         <div class="entry-avatar" data-initial></div>
         <div class="entry-title"><b data-title></b><span data-subtitle></span></div>
         <div class="entry-actions">
-          <button class="btn btn-sm btn-ghost" data-move="-1" title="Move up">↑</button>
-          <button class="btn btn-sm btn-ghost" data-move="1" title="Move down">↓</button>
+          <button class="btn btn-sm btn-ghost" data-move="-1" title="Move up" aria-label="Move up">↑</button>
+          <button class="btn btn-sm btn-ghost" data-move="1" title="Move down" aria-label="Move down">↓</button>
           <button class="btn btn-sm btn-danger-ghost" data-remove title="Remove">Remove</button>
         </div>
       </div>
@@ -482,8 +539,8 @@
         <div class="entry-avatar" data-initial></div>
         <div class="entry-title"><b data-title></b><span data-subtitle></span></div>
         <div class="entry-actions">
-          <button class="btn btn-sm btn-ghost" data-move="-1" title="Move up">↑</button>
-          <button class="btn btn-sm btn-ghost" data-move="1" title="Move down">↓</button>
+          <button class="btn btn-sm btn-ghost" data-move="-1" title="Move up" aria-label="Move up">↑</button>
+          <button class="btn btn-sm btn-ghost" data-move="1" title="Move down" aria-label="Move down">↓</button>
           <button class="btn btn-sm btn-danger-ghost" data-remove title="Remove">Remove</button>
         </div>
       </div>
@@ -497,14 +554,23 @@
         <label class="field"><span>GPA <small>optional</small></span><input data-field="gpa" placeholder="3.8" /></label>
         <label class="field"><span>Start</span><input type="month" data-field="startDate" /></label>
         <label class="field"><span>End (or expected)</span><input type="month" data-field="endDate" /></label>
+        <label class="check span-2"><input type="checkbox" data-field="current" /> I am still studying here</label>
       </div>
     </article>
   </template>
 
+  <template id="tpl-links">
+    <div class="mini-row">
+      <div><input class="input" data-field="label" placeholder="Name, e.g. Blog" aria-label="Name of the link" /></div>
+      <div><input class="input" data-field="url" placeholder="https://…" aria-label="Address of the link" /></div>
+      <button class="btn btn-sm btn-danger-ghost" data-remove>Remove</button>
+    </div>
+  </template>
+
   <template id="tpl-languages">
     <div class="mini-row">
-      <input class="input" data-field="language" placeholder="Language" />
-      <select class="input" data-field="proficiency"><option value="">Proficiency</option><option>Native</option><option>Fluent</option><option>Professional</option><option>Conversational</option><option>Basic</option></select>
+      <input class="input" data-field="language" placeholder="Language" aria-label="Language" />
+      <select class="input" data-field="proficiency" aria-label="How well"><option value="">Proficiency</option><option>Native</option><option>Fluent</option><option>Professional</option><option>Conversational</option><option>Basic</option></select>
       <button class="btn btn-sm btn-danger-ghost" data-remove>Remove</button>
     </div>
   </template>
@@ -512,21 +578,27 @@
   <template id="tpl-customAnswers">
     <div class="qa-card">
       <div class="grid">
-        <label class="field span-2"><span>When the question contains…</span><input data-field="question" placeholder="e.g. why do you want to work" /></label>
+        <label class="field span-2"><span data-when>When the question contains…</span><input data-field="question" placeholder="e.g. why do you want to work" /></label>
         <label class="field span-2"><span>Answer with</span><textarea data-field="answer" rows="3"></textarea></label>
       </div>
       <div class="qa-foot">
         <span class="ca-badge" data-badge hidden></span>
-        <label class="check"><input type="checkbox" data-field="isRegex" /> Treat as regular expression</label>
+        <label class="check"><input type="checkbox" data-field="isRegex" /> Regular expression (for experts)</label>
         <button class="btn btn-sm btn-danger-ghost" data-remove>Remove</button>
       </div>
     </div>
   </template>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status"></div>
 
   <script src="../shared/profile-schema.js"></script>
+  <script src="../shared/places.js"></script>
+  <script src="../shared/options.js"></script>
+  <script src="../shared/questions.js"></script>
+  <script src="../shared/recall.js"></script>
   <script src="../ui/icons.js"></script>
+  <script src="reply.js"></script>
+  <script src="boxes.js"></script>
   <script src="options.js"></script>
   <script src="ai-builder.js"></script>
   <script src="learning.js"></script>

@@ -10,7 +10,7 @@
  *     corrected of those, the ones the user changed afterwards
  *     missed    required fields it couldn't answer, or tried and failed on
  *
- * Runs after options.js and shares its globals ($, toast).
+ * Runs after options.js and shares what is defined there.
  */
 'use strict';
 
@@ -132,15 +132,13 @@
   $('#sitesClearBtn').addEventListener('click', async () => {
     if (!Object.keys(all).length) return;
     if (!confirm('Clear all site reliability stats? Applications and learned answers are not affected.')) return;
-    await chrome.storage.local.remove(KEY);
-    all = {};
-    render();
-    toast('Site stats cleared');
+    const res = await send('hasanify:clearSiteStats');
+    toast(res.ok ? 'Site stats cleared' : res.error, !res.ok);
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && KEY in changes) { all = changes[KEY].newValue ?? {}; render(); }
   });
 
-  load();
+  drawings.push(load());
 })();

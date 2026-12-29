@@ -8,25 +8,30 @@
  *   • Profile: every value click-to-copy, searchable; "Insert" types a value
  *     into the field the user last clicked on the page (exact frame).
  *
- * The panel is global (one per window) and follows the active tab.
+ * The panel is global (one per window) and follows the active tab. It reads
+ * what is stored; changing it is up to the background worker.
  */
 'use strict';
 
-const { DEFAULT_PROFILE, DEFAULT_SETTINGS, mergeWithDefaults, computeCompleteness } = globalThis.HasanifySchema;
+const { DEFAULT_SETTINGS, computeCompleteness } = globalThis.HasanifySchema;
+const Address = globalThis.HasanifyAddress;
+const Options = globalThis.HasanifyOptions;
+const Questions = globalThis.HasanifyQuestions;
+const Recall = globalThis.HasanifyRecall;
 const $ = (id) => document.getElementById(id);
 const send = (type, extra = {}) => chrome.runtime.sendMessage({ type, ...extra });
 
-const KEYS = { profile: 'hasanify.profile', settings: 'hasanify.settings', apps: 'hasanify.applications' };
+const STORED = ['hasanify.profile', 'hasanify.settings', 'hasanify.applications'];
 
 let profile = null;
 let settings = { ...DEFAULT_SETTINGS };
 let apps = [];
-let tabId = null;      // the page this panel acts on
+let tabId = null;       // the page this panel acts on
 let windowId = null;
-let focusTarget = null; // { frameId, label, at } for tabId
-
-// Test/dev hook: ?tab=<id> pins the target tab (the panel normally follows the active tab).
-const PINNED_TAB = Number(new URLSearchParams(location.search).get('tab')) || null;
+let shown = null;       // the address it has now
+let pageInfo = null;    // { title, company, ats, url, filled, todo, … } of that page, once it has said so
+let entry = null;       // its job in the list of applications, if it is there
+let focusTarget = null; // { frameId, label, site, at } for tabId
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Icons
@@ -60,62 +65,139 @@ function toast(text) {
   t.textContent = text;
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
+  toastTimer = setTimeout(() => t.classList.remove('show'), Math.max(1800, text.length * 70)); // long enough to be read
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Target tab
+// The page in front
 // ═══════════════════════════════════════════════════════════════════════════
+// What the panel shows and saves belongs to the page in front. When another one comes, what was here goes at once, and
+// nothing can be saved until the new one has said what it is. Whatever comes late from the last one is of no use here.
+let looks = 0;
+let hasSpoken = false; // has the page said what it is?
+/** Same tab, and the same application in it? */
+const isHere = (id, url) => id === tabId && (url === shown || Address.same(url, shown) === true);
+/** Do both addresses name one job? Those that name none ("/careers/apply") are the same for every job. */
+const isOneJob = (a, b) => Address.same(a, b) === true && Address.namesJob(b);
+
+/** Looks which page is in front. What that one says about itself comes later: a busy page must not hold up the panel. */
 async function resolveTab() {
-  if (PINNED_TAB) {
-    tabId = PINNED_TAB;
-  } else {
-    windowId ??= (await chrome.windows.getCurrent()).id;
-    const [tab] = await chrome.tabs.query({ active: true, windowId });
-    tabId = tab?.id ?? null;
-  }
-  const res = tabId != null ? await send('hasanify:getFocusTarget', { tabId }).catch(() => null) : null;
-  focusTarget = res?.target ?? null;
-  await refreshPageInfo();
-  renderProfile();
-  if (typeof renderChatContext === 'function' && !$('viewChat').hidden) { renderChatContext(); renderChat(); }
+  const look = ++looks;
+  windowId ??= (await chrome.windows.getCurrent()).id;
+  const [tab] = await chrome.tabs.query({ active: true, windowId });
+  if (look !== looks) return; // another tab came to the front meanwhile
+  turnTo(tab?.id ?? null, tab?.url ?? '');
+  if (tabId != null) readPage(tabId, shown);
+}
+function turnTo(id, url) {
+  if (id === tabId && url === shown) return;
+  const goesOn = id === tabId && isOneJob(shown, url); // the next step of the application
+  if (id !== tabId || Address.key(url) !== Address.key(shown)) { note('fillNote', filling.has(id) ? 'Filling…' : ''); note('saveNote', ''); }
+  if (Address.same(corrected.get(id)?.page.url, url) === false) corrected.delete(id);
+  tabId = id;
+  shown = url;
+  if (goesOn) return;
+  pageInfo = entry = null;
+  hasSpoken = false;
+  setTarget(null);
+  showPage();
+}
+/** → { info, entry }: what the page in this tab says about itself, and its job in the list. info: null when nobody answers */
+async function askPage(id) {
+  const res = await send('hasanify:tabStatus', { tabId: id }).catch(() => null);
+  return res?.ok && res.status.url ? { info: res.status, entry: res.entry } : { info: null, entry: null };
+}
+/** Later steps of an application often don't say any more what it is for. */
+const goingOn = (was, info) => (was && info && isOneJob(was.url, info.url) ? { ...info, title: info.title || was.title, company: info.company || was.company } : info);
+async function readPage(id, url) {
+  const page = await askPage(id), focus = await send('hasanify:getFocusTarget', { tabId: id }).catch(() => null);
+  if (id !== tabId || url !== shown) return;
+  hasSpoken = true;
+  pageInfo = goingOn(pageInfo, page.info);
+  entry = page.entry;
+  if (pageInfo && corrected.has(id) && !isSameJob(corrected.get(id).page, pageInfo)) corrected.delete(id);
+  setTarget(focus?.target ?? null);
+  showPage();
 }
 
-async function refreshPageInfo() {
-  let info = null;
-  if (tabId != null) {
-    try {
-      const res = await chrome.tabs.sendMessage(tabId, { type: 'hasanify:getPageInfo' }, { frameId: 0 });
-      info = res?.info ?? null;
-    } catch { /* restricted page or no content script yet */ }
-  }
-  pageInfo = info;
-  const line = $('pageLine');
-  if (info) {
-    line.innerHTML = '';
-    const b = document.createElement('b');
-    b.textContent = info.title || 'This page';
-    line.append(b, document.createTextNode(` · ${info.company}${info.ats ? ` (${info.ats})` : ''}`));
-  } else {
-    line.textContent = 'Open a job application to autofill it.';
-  }
-  $('fillBtn').disabled = !info;
-  // Prefill "Save application" unless the user is editing it.
-  if (info && document.activeElement !== $('saveTitle') && document.activeElement !== $('saveCompany')) {
-    $('saveTitle').value = info.title;
-    $('saveCompany').value = info.company;
-  }
+const BOXES = { saveTitle: 'title', saveCompany: 'company' };
+/** What they wrote into these boxes themselves, for each tab: { page, saveTitle, saveCompany }. It stays until another job is there. */
+const corrected = new Map();
+/** Two pages of one tab: one application? When the addresses don't say it, the names do, as far as there are any. On another site one of them has to agree. */
+function isSameJob(a, b) {
+  const there = Address.same(a.url, b.url);
+  if (there === false || isOneJob(a.url, b.url)) return there;
+  const both = Object.values(BOXES).filter((key) => a[key] && b[key]);
+  return both.every((key) => a[key] === b[key]) && (both.length > 0 || hostOf(a.url) === hostOf(b.url));
 }
-let pageInfo = null;
+const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
+/** What stands in a box: their own words, else the name in the list of applications, else the one on the page. */
+const nameIn = (id) => corrected.get(tabId)?.[id] ?? (entry?.[BOXES[id]] || pageInfo?.[BOXES[id]] || '');
+
+let drawn = '';
+/** Only when something has changed: what they are reading, or have marked, stays as it is. */
+function showPage() {
+  const { title, company, ats, total } = pageInfo ?? {}, now = JSON.stringify([tabId, shown, hasSpoken, filling.has(tabId), !!pageInfo, title, company, ats, total, entry, corrected.get(tabId)]);
+  if (now === drawn) return;
+  drawn = now;
+  const line = $('pageLine');
+  line.replaceChildren();
+  if (pageInfo) {
+    line.append(Object.assign(document.createElement('b'), { textContent: title || 'This page' }), [company && ` · ${company}`, ats && ` (${ats})`].filter(Boolean).join(''));
+    if (entry) line.append(' ', pillOf(entry)); // nobody wants to apply twice
+  } else {
+    line.textContent = hasSpoken ? 'Open a job application to autofill it.' : 'Reading this page…';
+  }
+  $('fillBtn').disabled = filling.has(tabId) || (!pageInfo && !/^https?:/.test(shown)); // a page that was open before the extension has nothing to say yet, but can be filled
+  $('markApplied').disabled = $('saveLater').disabled = !hasSpoken;
+  for (const id of Object.keys(BOXES)) if ($(id).value !== nameIn(id)) $(id).value = nameIn(id);
+  renderProfile();
+  if (!$('viewChat').hidden) loadChat();
+}
+let lookTimers = [];
+/** The page goes on changing after it says it is ready: many sites draw the job late, and write its title last. */
+function lookAgain() {
+  resolveTab().catch(() => {});
+  lookTimers.forEach(clearTimeout);
+  lookTimers = [150, 1000, 2500, 6000].map((ms) => setTimeout(() => resolveTab().catch(() => {}), ms));
+}
+
+function note(id, words, kind = '') {
+  $(id).textContent = words;
+  $(id).className = `note ${kind}`.trim();
+}
+const failed = () => ({ ok: false, error: 'That didn’t work. Please try again.' });
+
+const filling = new Set(); // tabs
+async function fillPage() {
+  const id = tabId, url = shown;
+  filling.add(id);
+  showPage();
+  note('fillNote', 'Filling…');
+  const res = await send('hasanify:fillTab', { tabId: id }).catch(failed);
+  filling.delete(id);
+  showPage();
+  if (id !== tabId) return;
+  if (!isHere(id, url)) { note('fillNote', ''); return; } // another page came into this tab
+  if (!res?.ok) { note('fillNote', res?.error ?? failed().error, 'err'); return; }
+  const { filled, todo, total } = res.stats, left = todo && `${todo} ${todo === 1 ? 'is' : 'are'} left for you, marked on the page.`;
+  if (res.moved) note('fillNote', 'The page loaded again. Filling goes on there by itself.');
+  else if (!total && res.loading) note('fillNote', 'This page is still loading. A form that comes is filled by itself.');
+  else if (!total) note('fillNote', 'There is no application form on this page. Open the form first, often behind an “Apply” button.', 'err');
+  else if (filled) note('fillNote', `Filled ${filled} field${filled === 1 ? '' : 's'}. ${left || 'Look it over before you submit.'}`, 'ok');
+  else note('fillNote', left ? `Nothing more could be filled from your profile. ${left}` : 'There was nothing left to fill. Look it over before you submit.', 'ok');
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Daily counter + saved applications
 // ═══════════════════════════════════════════════════════════════════════════
 const isToday = (ts) => new Date(ts).toDateString() === new Date().toDateString();
+const isSent = (a) => !!a.status && a.status !== 'saved'; // an interview was applied for, too
+const lastDate = (a) => a.appliedAt ?? a.savedAt ?? 0;
 
 function renderCounter() {
   const goal = Math.max(1, Number(settings.dailyGoal) || 10);
-  const n = apps.filter((a) => a.status === 'applied' && isToday(a.appliedAt ?? a.savedAt)).length;
+  const n = apps.filter((a) => isSent(a) && isToday(lastDate(a))).length;
   $('appliedToday').textContent = n;
   $('appliedWord').textContent = n === 1 ? 'Application' : 'Applications';
   $('goalText').textContent = `out of ${goal} today`;
@@ -123,17 +205,19 @@ function renderCounter() {
   bar.style.width = `${Math.min(100, (n / goal) * 100)}%`;
   bar.classList.toggle('done', n >= goal);
   // Tracker: follow-ups due (applied ≥ N days ago, no reply recorded)
-  const due = apps.filter((a) => a.status === 'applied' && a.followUpAt && !a.followedUpAt && a.followUpAt <= Date.now() + 86400000).length;
+  const due = apps.filter((a) => globalThis.HasanifySchema.followUpDue(a)).length;
   const line = $('followLine');
   line.hidden = !due;
   line.textContent = `${due} follow-up${due === 1 ? '' : 's'} due — open tracker`;
 }
 const STATUS_LABEL = { saved: 'Saved', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', withdrawn: 'Withdrawn' };
+const labelOf = (a) => STATUS_LABEL[a.status] ?? 'Applied';
+const pillOf = (a) => Object.assign(document.createElement('span'), { className: `pill ${{ saved: 'saved', rejected: 'closed', withdrawn: 'closed' }[a.status] ?? ''}`.trim(), textContent: labelOf(a) });
 
 function renderRecent() {
   const box = $('recent');
   box.replaceChildren();
-  const recent = [...apps].sort((a, b) => b.savedAt - a.savedAt).slice(0, 4);
+  const recent = [...apps].sort((a, b) => lastDate(b) - lastDate(a)).slice(0, 4);
   if (!recent.length) return;
   const title = document.createElement('div');
   title.className = 'recent-title';
@@ -142,43 +226,37 @@ function renderRecent() {
   for (const a of recent) {
     const row = document.createElement('a');
     row.className = 'app';
-    row.href = a.url;
-    row.target = '_blank';
-    row.innerHTML = '<div class="app-txt"><b></b><span></span></div><span class="pill"></span>';
+    if (/^https?:/i.test(a.url)) Object.assign(row, { href: a.url, target: '_blank' });
+    row.innerHTML = '<div class="app-txt"><b></b><span></span></div>';
     row.querySelector('b').textContent = a.title || a.url;
-    row.querySelector('.app-txt span').textContent = `${a.company || ''}${a.company ? ' · ' : ''}${new Date(a.savedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-    const pill = row.querySelector('.pill');
-    pill.textContent = STATUS_LABEL[a.status] ?? 'Applied';
-    pill.classList.toggle('saved', a.status === 'saved');
-    pill.classList.toggle('closed', a.status === 'rejected' || a.status === 'withdrawn');
+    row.querySelector('.app-txt span').textContent = `${a.company || ''}${a.company ? ' · ' : ''}${new Date(lastDate(a)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+    row.append(pillOf(a));
     box.append(row);
   }
 }
 
+const within = (ms, work) => Promise.race([work, new Promise((resolve) => setTimeout(resolve, ms, null))]);
+/** "Mark as applied" and "Save for later". What is in the list already keeps its name, unless they changed it here, and never goes back to an earlier status. */
 async function saveApplication(status) {
-  const url = pageInfo?.url;
-  if (!url) {
-    $('saveNote').textContent = 'Open the job page first.';
-    $('saveNote').className = 'note err';
-    return;
+  const id = tabId, url = shown, own = corrected.get(id), was = { info: pageInfo, entry };
+  if (!was.info) { note('saveNote', 'Open the job page first.', 'err'); return; }
+  const now = await within(1500, askPage(id)); // by now another job may stand there, or this one be in the list
+  const { info, entry: known } = now?.info && Address.same(now.info.url, was.info.url) ? { info: goingOn(was.info, now.info), entry: now.entry } : was;
+  const patch = {};
+  for (const [box, key] of Object.entries(BOXES)) {
+    const name = own?.[box]?.trim() ?? (known?.[key] || info[key] || '');
+    if (name !== (known?.[key] ?? '')) patch[key] = name;
   }
-  const now = Date.now();
-  const existing = apps.find((a) => a.url === url);
-  const entry = existing ?? { id: `${now}-${Math.random().toString(36).slice(2, 7)}`, url, savedAt: now };
-  entry.title = $('saveTitle').value.trim() || pageInfo.title;
-  entry.company = $('saveCompany').value.trim() || pageInfo.company;
-  entry.ats = pageInfo.ats;
-  if (status === 'applied' && entry.status !== 'applied') {
-    entry.appliedAt = now;
-    entry.followUpAt ??= now + Math.max(1, Number(settings.followUpDays) || 7) * 86400000;
-    (entry.history ??= []).push({ status: 'applied', at: now, by: 'you' });
-  }
-  entry.source ??= 'manual';
-  entry.status = status === 'applied' ? 'applied' : entry.status ?? 'saved';
-  if (!existing) apps.push(entry);
-  await chrome.storage.local.set({ [KEYS.apps]: apps });
-  $('saveNote').textContent = status === 'applied' ? `Marked as applied${existing ? ' (updated)' : ''}` : 'Saved for later';
-  $('saveNote').className = 'note ok';
+  const renamed = known && own && Object.keys(patch).length > 0;
+  if (!known?.status || (known.status === 'saved' && status === 'applied')) patch.status = status;
+  const res = !known ? await send('hasanify:saveApplication', { app: { url: info.url, ats: info.ats, ...patch }, status }).catch(failed)
+    : Object.keys(patch).length ? await send('hasanify:changeApplication', { id: known.id, patch }).catch(failed) : { ok: true };
+  if (res?.ok && corrected.get(id) === own) corrected.delete(id); // it is called that in the list now
+  if (!isHere(id, url)) return;
+  if (!res?.ok) { note('saveNote', res?.error ?? failed().error, 'err'); return; }
+  entry = { id: res.id, ...known, ...patch };
+  note('saveNote', patch.status ? (status === 'applied' ? 'Marked as applied' : 'Saved for later') : `${renamed ? 'The new name is saved. ' : ''}Already in your list: ${labelOf(entry)}`, 'ok');
+  showPage();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -189,10 +267,20 @@ const fmtYm = (ym) => {
   const m = /^(\d{4})-(\d{2})/.exec(ym ?? '');
   return m ? `${MONTH[+m[2] - 1]} ${m[1]}` : '';
 };
-const range = (e) => (e.startDate ? `${fmtYm(e.startDate)} – ${e.current ? 'Present' : fmtYm(e.endDate) || '…'}` : '');
+const range = (e) => (fmtYm(e.startDate) ? [fmtYm(e.startDate), e.current ? 'Present' : fmtYm(e.endDate)].filter(Boolean).join(' – ') : '');
+const fullDate = (raw) => { const d = Questions.parseDate(raw); return d ? Options.make.date(d).text : raw; };
+/** "+44 7700 900123": the country code once, without the 0 that is only dialled at home, and the rest the way they wrote it. */
+function phoneWithCode({ phone, phoneCountryCode }) {
+  const { code, digits } = Questions.phoneOf({ phone, phoneCountryCode });
+  const written = digits && new RegExp(`\\(?${[...digits].join('\\D*')}`).exec(phone)?.[0];
+  return code && digits ? `+${code} ${written ?? digits}` : '';
+}
 const yesNo = (b) => (b === true ? 'Yes' : b === false ? 'No' : '');
 
-/** [{ title, items: [[label, value], …] }] — empty values dropped. */
+/**
+ * [{ title, items: [{ label, value, key, date }, …] }] — empty values dropped.
+ * `key` and `date` go along with "Insert": a list may call the value something else ("TX"), and a box may want the date its own way.
+ */
 function buildGroups(p) {
   const me = p.personal ?? {}, a = me.address ?? {}, links = p.links ?? {}, wa = p.workAuthorization ?? {};
   const pr = p.preferences ?? {}, skills = p.skills ?? {}, docs = p.documents ?? {}, dv = p.diversity ?? {};
@@ -201,12 +289,12 @@ function buildGroups(p) {
       ['Full name', [me.firstName, me.middleName, me.lastName].filter(Boolean).join(' ')],
       ['First name', me.firstName], ['Last name', me.lastName], ['Preferred name', me.preferredName],
       ['Email', me.email], ['Phone', me.phone],
-      ['Phone (with country code)', me.phone && me.phoneCountryCode ? `${me.phoneCountryCode} ${me.phone}` : ''],
-      ['Pronouns', me.pronouns],
+      ['Phone (with country code)', phoneWithCode(me)],
+      ['Pronouns', me.pronouns, 'personal.pronouns'],
     ] },
     { title: 'Address', items: [
-      ['Street', [a.line1, a.line2].filter(Boolean).join(', ')], ['City', a.city], ['State', a.state],
-      ['Postal code', a.postalCode], ['Country', a.country], ['City, State', [a.city, a.state].filter(Boolean).join(', ')],
+      ['Street', [a.line1, a.line2].filter(Boolean).join(', ')], ['City', a.city, 'address.city'], ['State', a.state, 'address.state'],
+      ['Postal code', a.postalCode], ['Country', a.country, 'address.country'], ['City, State', [a.city, a.state].filter(Boolean).join(', '), 'address.cityState'],
       ['Full address', [a.line1, a.line2, a.city, [a.state, a.postalCode].filter(Boolean).join(' '), a.country].filter(Boolean).join(', ')],
     ] },
     { title: 'Links', items: [
@@ -216,35 +304,42 @@ function buildGroups(p) {
     ...(p.experience ?? []).map((e, i) => ({
       title: `Experience · ${e.company || `#${i + 1}`}`,
       items: [['Job title', e.title], ['Company', e.company], ['Location', e.location], ['Dates', range(e)],
-        ['Start date', fmtYm(e.startDate)], ['End date', e.current ? 'Present' : fmtYm(e.endDate)], ['Description', e.description]],
+        ['Start date', fmtYm(e.startDate), '', e.startDate], ['End date', e.current ? 'Present' : fmtYm(e.endDate), '', e.current ? '' : e.endDate], ['Description', e.description]],
     })),
     ...(p.education ?? []).map((e, i) => ({
       title: `Education · ${e.school || `#${i + 1}`}`,
-      items: [['School', e.school], ['Degree', e.degree], ['Field of study', e.fieldOfStudy],
-        ['Degree + field', [e.degree, e.fieldOfStudy].filter(Boolean).join(' in ')], ['GPA', e.gpa], ['Dates', range(e)], ['Graduation', fmtYm(e.endDate)]],
+      items: [['School', e.school, 'education.school'], ['Degree', e.degree, 'education.degree'], ['Field of study', e.fieldOfStudy],
+        ['Degree + field', [e.degree, e.fieldOfStudy].filter(Boolean).join(' in ')], ['GPA', e.gpa, 'education.gpa'], ['Dates', range(e)], ['Graduation', fmtYm(e.endDate), '', e.endDate]],
     })),
     { title: 'Skills', items: [
-      ['Skills', (skills.technical ?? []).join(', ')], ['Certifications', (skills.certifications ?? []).join(', ')],
-      ['Languages', (skills.spokenLanguages ?? []).map((l) => (l.proficiency ? `${l.language} (${l.proficiency})` : l.language)).join(', ')],
+      ['Skills', (skills.technical ?? []).join(', '), 'skills.technical'], ['Certifications', (skills.certifications ?? []).join(', '), 'skills.certifications'],
+      ['Languages', (skills.spokenLanguages ?? []).map((l) => (l.proficiency ? `${l.language} (${l.proficiency})` : l.language)).join(', '), 'skills.languages'],
     ] },
     { title: 'Work authorization', items: [
-      ['Authorized to work', yesNo(wa.authorizedToWork)], ['Requires sponsorship', yesNo(wa.requiresSponsorship)],
-      ['Visa status', wa.visaStatus], ['Citizenship', wa.citizenship], ['Security clearance', wa.securityClearance],
+      ['Authorized to work', yesNo(wa.authorizedToWork), 'workAuth.authorized'], ['Requires sponsorship', yesNo(wa.requiresSponsorship), 'workAuth.sponsorship'],
+      ['Visa status', wa.visaStatus, 'workAuth.visaStatus'], ['Citizenship', wa.citizenship, 'workAuth.citizenship'], ['Security clearance', wa.securityClearance, 'workAuth.clearance'],
     ] },
     { title: 'Preferences', items: [
-      ['Desired salary', pr.desiredSalary], ['Notice period', pr.noticePeriod], ['Earliest start date', pr.earliestStartDate],
-      ['Willing to relocate', yesNo(pr.willingToRelocate)], ['How did you hear about us', pr.howDidYouHear],
+      ['Desired salary', pr.desiredSalary, 'prefs.salary'], ['Notice period', pr.noticePeriod, 'prefs.notice'], ['Earliest start date', fullDate(pr.earliestStartDate), '', pr.earliestStartDate],
+      ['Willing to relocate', yesNo(pr.willingToRelocate), 'prefs.relocate'], ['How did you hear about us', pr.howDidYouHear, 'prefs.source'],
     ] },
     { title: 'Voluntary identification', items: [
-      ['Gender', dv.gender], ['Race / ethnicity', dv.race], ['Hispanic or Latino', dv.hispanicOrLatino],
-      ['Veteran status', dv.veteranStatus], ['Disability', dv.disabilityStatus],
+      ['Gender', dv.gender, 'diversity.gender'], ['Race / ethnicity', dv.race, 'diversity.race'], ['Hispanic or Latino', dv.hispanicOrLatino, 'diversity.hispanic'],
+      ['Veteran status', dv.veteranStatus, 'diversity.veteran'], ['Disability', dv.disabilityStatus, 'diversity.disability'],
     ] },
-    { title: 'Answers', items: [...(p.customAnswers ?? []).map((c) => [c.question, c.answer]), ['Cover letter', docs.coverLetterText]] },
+    { title: 'Answers', items: [...(p.customAnswers ?? []).map((c) => [forJob(c.question), forJob(c.answer)]), ['Cover letter', forJob(docs.coverLetterText)]] },
   ];
   return groups
-    .map((g) => ({ ...g, items: g.items.filter(([, v]) => v != null && String(v).trim() !== '').map(([k, v]) => [k, String(v)]) }))
+    .map((g) => ({ ...g, items: g.items.filter(([, v]) => v != null && String(v).trim() !== '').map(([label, value, key = '', date = '']) => ({ label: String(label ?? ''), value: String(value), key, date: Questions.parseDate(date) ? date : '' })) }))
     .filter((g) => g.items.length);
 }
+
+/** "Why {company}?" for the job on this page. Nobody knows the employer? Then the gap stays, and has to be filled in by hand. */
+function forJob(text) {
+  const company = $('saveCompany').value.trim();
+  return company ? Recall.fillTemplate(text, company) : text;
+}
+const hasGap = (text) => /\{company\}/i.test(text);
 
 function flash(row, cls) {
   row.classList.remove('copied', 'inserted');
@@ -267,14 +362,22 @@ async function copy(text, row) {
   flash(row, 'copied');
 }
 
-async function insert(text, row) {
-  if (!focusTarget || tabId == null) return copy(text, row);
-  try {
-    const res = await chrome.tabs.sendMessage(tabId, { type: 'hasanify:insertText', text }, { frameId: focusTarget.frameId });
-    if (res?.ok) return flash(row, 'inserted');
-  } catch { /* field gone / page navigated */ }
-  await copy(text, row);
-  toast('Couldn’t insert — copied instead');
+async function insert({ value, key, date }, row) {
+  if (!focusTarget || tabId == null) return copy(value, row);
+  const res = await chrome.tabs.sendMessage(tabId, { type: 'hasanify:insertText', text: value, key, date }, { frameId: focusTarget.frameId }).catch(() => null); // null: its page is gone
+  if (res?.ok) flash(row, 'inserted'); else await copy(value, row);
+  const note = res ? res.note : 'Click into the field on the page first.';
+  if (note || !res.ok) toast(res?.ok ? note : `${note || 'That didn’t work.'} Copied instead.`);
+}
+
+/** Where "Insert" goes. The rows stay as they are. */
+function setTarget(target) {
+  focusTarget = target;
+  $('profileArea').classList.toggle('can-insert', !!target);
+  const line = $('target');
+  if (!target) { line.textContent = 'Click any value to copy it. Click into a form field to also get Insert.'; return; }
+  const { label, site } = target;
+  line.replaceChildren('Insert into ', Object.assign(document.createElement('b'), { textContent: `“${label.length > 60 ? `${label.slice(0, 59).trimEnd()}…` : label}”` }), `${site ? ` on ${site}` : ''} · or click any value to copy`);
 }
 
 function renderProfile() {
@@ -283,20 +386,14 @@ function renderProfile() {
   $('profileArea').hidden = !hasData;
   if (!hasData) return;
 
-  const tgt = $('target');
-  if (focusTarget) {
-    tgt.innerHTML = 'Insert into <b></b> · or click any value to copy';
-    tgt.querySelector('b').textContent = `“${focusTarget.label}”`;
-  } else {
-    tgt.textContent = 'Click any value to copy it. Click into a form field to also get Insert.';
-  }
-
-  const q = $('search').value.trim().toLowerCase();
+  const q = $('search').value.trim().toLowerCase(), groups = buildGroups(profile), said = JSON.stringify([q, groups]);
   const root = $('groups');
+  if (said === root.said) return; // the row they are looking at stays where it is
+  root.said = said;
   root.replaceChildren();
   let shown = 0;
-  for (const group of buildGroups(profile)) {
-    const items = q ? group.items.filter(([k, v]) => `${group.title} ${k} ${v}`.toLowerCase().includes(q)) : group.items;
+  for (const group of groups) {
+    const items = q ? group.items.filter(({ label, value }) => `${group.title} ${label} ${value}`.toLowerCase().includes(q)) : group.items;
     if (!items.length) continue;
     const g = document.createElement('section');
     g.className = 'group';
@@ -304,18 +401,21 @@ function renderProfile() {
     title.className = 'group-title';
     title.textContent = group.title;
     g.append(title);
-    for (const [label, value] of items) {
+    for (const item of items) {
+      const { label, value } = item, name = [label, group.title.split(' · ')[1]].filter(Boolean).join(', '); // "Dates, Contoso": every job has some
       shown++;
       const row = document.createElement('div');
       row.className = `item${value.length > 70 ? ' long' : ''}`;
       row.title = 'Click to copy';
       row.innerHTML = `<div class="item-main"><span class="k"></span><span class="v"></span></div>
-        ${focusTarget ? `<button class="act insert" title="Insert into the field on the page">${ICONS.insert}Insert</button>` : ''}
+        ${hasGap(value) ? '' : `<button class="act insert" title="Insert into the field on the page">${ICONS.insert}Insert</button>`}
         <button class="act copy" title="Copy">${ICONS.copy}</button>`;
       row.querySelector('.k').textContent = label;
       row.querySelector('.v').textContent = value;
+      row.querySelector('.insert')?.setAttribute('aria-label', `Insert ${name}`);
+      row.querySelector('.copy').setAttribute('aria-label', `Copy ${name}`);
       row.addEventListener('click', (e) => {
-        if (e.target.closest('.insert')) insert(value, row);
+        if (e.target.closest('.insert')) insert(item, row);
         else copy(value, row);
       });
       g.append(row);
@@ -333,16 +433,17 @@ function renderSettings() {
   for (const el of document.querySelectorAll('[data-setting]')) {
     const v = settings[el.dataset.setting];
     if (el.type === 'checkbox') el.checked = !!v;
-    else el.value = v ?? '';
+    else if (el !== document.activeElement) el.value = v ?? '';
   }
+  renderChatContext(); // one of them is above the chat
 }
 function bindSettings() {
   for (const el of document.querySelectorAll('[data-setting]')) {
+    if (el.type === 'number') el.addEventListener('input', () => { if (el.value && el.validity.valid) send('hasanify:changeSettings', { patch: { [el.dataset.setting]: Number(el.value) } }).catch(() => {}); }); // the panel may be closed before "change" comes
     el.addEventListener('change', async () => {
-      const key = el.dataset.setting;
-      settings[key] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Math.max(1, Number(el.value) || 10) : el.value;
-      await send('hasanify:saveSettings', { settings });
-      toast('Setting saved');
+      if (el.type === 'number') el.value = Math.min(Number(el.max), Math.max(Number(el.min), Math.round(Number(el.value)) || DEFAULT_SETTINGS[el.dataset.setting]));
+      const res = await send('hasanify:changeSettings', { patch: { [el.dataset.setting]: el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value } });
+      toast(res?.ok ? 'Setting saved' : 'Could not save this setting');
     });
   }
 }
@@ -351,177 +452,192 @@ function bindSettings() {
 // Boot + live updates
 // ═══════════════════════════════════════════════════════════════════════════
 async function loadAll() {
-  const stored = await chrome.storage.local.get([KEYS.profile, KEYS.settings, KEYS.apps]);
-  profile = mergeWithDefaults(DEFAULT_PROFILE, stored[KEYS.profile]);
-  settings = mergeWithDefaults(DEFAULT_SETTINGS, stored[KEYS.settings]);
-  apps = stored[KEYS.apps] ?? [];
+  const [p, s, a] = await Promise.all([send('hasanify:getProfile'), send('hasanify:getSettings'), chrome.storage.local.get('hasanify.applications')]);
+  profile = p.profile;
+  settings = s.settings;
+  apps = a['hasanify.applications'] ?? [];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Ask AI — chat with the user's own model about the open job / form
 // ═══════════════════════════════════════════════════════════════════════════
-const CHAT_KEY = 'hasanify.chat'; // session storage: survives closing the panel, not the browser
-let chat = [];        // [{ role: 'user'|'assistant', content }]
-let chatBusy = false;
+// The worker asks the AI and keeps the talks, one for each job (shared/chat.js). The panel shows the one that belongs
+// to the page in front of the applicant, and nothing that was written for another employer.
+const Markdown = globalThis.HasanifyMarkdown;
+let chat = null;      // { id, waiting, error, messages: [{ role: 'user'|'assistant'|'note', content, of: { company, question }, cut }] }
+let chatPage = null;  // { here, job, title, company, url } of the page in front
+let chatBusy = false; // an answer is on its way
+let asking = null;    // { tab, text, after }: what this panel has just asked, until the answer is there
+let clearing = null;  // the old talk is being removed
+let readAnyway = '';  // the address of a page that isn't about a job, and that the AI may read all the same
 let aiStatus = null;  // { configured, provider, model }
+let pasteTab;         // the tab of Claude or ChatGPT that was opened last
 
 function setView(view) {
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-selected', String(t.dataset.view === view));
   $('viewChat').hidden = view !== 'chat';
   $('viewQuick').hidden = view !== 'quick';
   localStorage.setItem('hasanify.panelView', view);
-  if (view === 'chat') { refreshAiStatus(); renderChatContext(); setTimeout(() => $('chatInput').focus(), 0); }
+  if (view === 'chat') { refreshAiStatus(); loadChat(); setTimeout(() => $('chatInput').focus(), 0); }
 }
 
 async function refreshAiStatus() {
   aiStatus = await send('hasanify:aiStatus').catch(() => null);
   const ready = !!aiStatus?.configured;
-  $('aiSetup').hidden = ready || chat.length > 0;
+  renderSetup();
   $('sendBtn').title = ready ? 'Send (Enter)' : 'Add an API key to chat here — or use Open in Claude / ChatGPT';
   $('chatInput').placeholder = ready ? 'Ask about this job, or ask for an answer…' : 'Type your question, then Open in Claude / ChatGPT…';
   $('chatFoot').textContent = ready ? `${aiStatus.model || aiStatus.provider} · your key · replies can be wrong, check before pasting`
     : 'Without a key, answers come from your Claude / ChatGPT tab — copy them back into the form.';
 }
+const renderSetup = () => { $('aiSetup').hidden = !!aiStatus?.configured || !!chat?.messages.length; };
 
+let chatLooks = 0, chatTimer = 0, chatTab;
+/** The page in front and its talk, as the worker knows them. */
+async function loadChat() {
+  const look = ++chatLooks, id = tabId;
+  clearTimeout(chatTimer);
+  if (id !== chatTab) { chatTab = id; sayHint(id === pasteTab ? PASTE_IT : ''); showChat(null, null); } // not for a moment beside another employer's form
+  const res = await send('hasanify:chatGet', { tabId: id }).catch(() => null);
+  if (look !== chatLooks || $('viewChat').hidden) return;
+  if (res?.ok) showChat(res.chat, res.page);
+  if (chatBusy) chatTimer = setTimeout(loadChat, 3000); // Chrome may stop the worker while it waits: then nobody else says so
+}
+function showChat(talk, page) {
+  chat = talk;
+  chatPage = page;
+  if (asking?.tab === tabId && talk?.messages.length > asking.after) emptyBox(asking);
+  renderChatContext();
+  renderSetup();
+  renderChat();
+}
+
+const isReadAnyway = () => !!chatPage?.url && chatPage.url === readAnyway;
+const isRead = () => $('usePage').checked && (!!chatPage?.job || isReadAnyway());
 function renderChatContext() {
-  const use = $('usePage').checked;
-  $('ctxLine').textContent = !use ? 'Off — the AI only sees your profile'
-    : pageInfo ? [pageInfo.title, pageInfo.company].filter(Boolean).join(' · ') || 'Current tab'
-    : 'No readable page on this tab';
+  const on = $('usePage').checked, { here, job, title, company } = chatPage ?? {};
+  $('ctxLine').textContent = !on ? 'Off: the AI sees your profile, the name of the job and the question you clicked'
+    : !chatPage ? '…' : job ? [title, company].filter(Boolean).join(' · ') || 'This page' : isReadAnyway() ? 'This page, because you asked for it'
+    : here ? 'Not read: this doesn’t look like a job page' : 'There is nothing to read on this tab';
+  $('readAnyway').hidden = !on || !here || job || isReadAnyway();
 }
 
-/** Small, safe markdown: escape first, then paragraphs, lists, code, bold, headings. */
-function renderMarkdown(text) {
-  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const inline = (t) => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  const out = [];
-  let list = null, para = [], code = null;
-  const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };
-  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; };
-  for (const line of String(text).split('\n')) {
-    if (code) { if (/^```/.test(line)) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; } else code.push(line); continue; }
-    if (/^```/.test(line)) { flushPara(); flushList(); code = []; continue; }
-    const ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*\d+[.)]\s+(.*)$/), h = line.match(/^#{1,4}\s+(.*)$/);
-    if (ul || ol) {
-      flushPara();
-      const tag = ul ? 'ul' : 'ol';
-      if (list?.tag !== tag) { flushList(); list = { tag, items: [] }; }
-      list.items.push((ul ?? ol)[1]);
-    } else if (h) { flushPara(); flushList(); out.push(`<h4>${inline(h[1])}</h4>`); }
-    else if (!line.trim()) { flushPara(); flushList(); }
-    else { flushList(); para.push(line); }
-  }
-  if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
-  flushPara(); flushList();
-  return out.join('');
+/** Why nothing was asked, and what helps: `label` is a button for it. */
+function sayHint(words, label = '', press) {
+  $('chatHint').replaceChildren(...[words].filter(Boolean));
+  if (label) $('chatHint').append(node('button', { type: 'button', className: 'link-btn', textContent: label, onclick: () => { sayHint(''); press(); } }));
+}
+/** Can the AI read the posting? If not, the hint says what to do, and `then` goes on. */
+async function seesJob(then) {
+  for (let i = 0; !chatPage && i < 3; i++) await loadChat(); // the panel has only just come to this page
+  if (isRead()) return true;
+  if (!chatPage?.here) sayHint('The AI can’t see the job yet. Open its page first, or paste the posting here.');
+  else if (!$('usePage').checked) sayHint('The AI can’t see the job yet.', 'Read this page', () => { $('usePage').click(); then(); });
+  else sayHint('The AI can’t see the job: this doesn’t look like a job page.', 'Read it anyway', () => { $('readAnyway').click(); then(); });
+  return false;
 }
 
-/** Text to paste: drop a stray wrapping quote pair or code fence the model added. */
-const pasteText = (t) => String(t).trim().replace(/^```\w*\n?|\n?```$/g, '').replace(/^"([\s\S]*)"$/, '$1').trim();
+// ── The conversation ────────────────────────────────────────────────────────
 
+const node = (tag, props = {}, ...inside) => { const n = Object.assign(document.createElement(tag), props); n.append(...inside); return n; };
+const shortly = (text, most) => (text.length > most ? `${text.slice(0, most - 1).trimEnd()}…` : text);
+
+let drawnChat = '';
 function renderChat() {
-  const log = $('chatLog');
-  for (const el of [...log.children]) if (el.id !== 'chatEmpty') el.remove();
-  $('chatEmpty').hidden = chat.length > 0;
-  chat.forEach((m, i) => {
-    if (m.role === 'user') {
-      const d = document.createElement('div');
-      d.className = 'msg user';
-      d.textContent = m.content;
-      log.append(d);
-      return;
-    }
-    if (m.role === 'error' || m.role === 'note') {
-      const d = document.createElement('div');
-      d.className = `msg ${m.role === 'note' ? 'note' : 'err'}`;
-      d.textContent = m.content;
-      log.append(d);
-      return;
-    }
-    const d = document.createElement('div');
-    d.className = 'msg ai';
-    d.innerHTML = renderMarkdown(m.content);
-    const acts = document.createElement('div');
-    acts.className = 'msg-acts';
-    const btn = (label, title, fn) => {
-      const b = document.createElement('button');
-      b.textContent = label;
-      b.title = title;
-      b.addEventListener('click', () => fn(b));
-      acts.append(b);
-      return b;
-    };
-    btn(focusTarget ? `Insert into “${focusTarget.label.length > 22 ? `${focusTarget.label.slice(0, 21).trimEnd()}…` : focusTarget.label}”` : 'Insert into field',
-      focusTarget ? 'Type this reply into the field you last clicked on the page' : 'Click a field on the page first, then press this',
-      (b) => insertReply(pasteText(m.content), b));
-    btn('Copy', 'Copy this reply', async (b) => {
-      try { await navigator.clipboard.writeText(pasteText(m.content)); } catch { /* clipboard blocked */ }
-      b.textContent = 'Copied'; b.classList.add('done');
-      setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('done'); }, 1400);
-    });
-    if (i === chat.length - 1) btn('Retry', 'Ask again for a different reply', () => { chat.pop(); askAi(); });
-    d.append(acts);
-    log.append(d);
-  });
-  if (chatBusy) {
-    const t = document.createElement('div');
-    t.className = 'thinking';
-    t.innerHTML = '<i></i><i></i><i></i>';
-    log.append(t);
-  }
-  log.scrollTop = log.scrollHeight;
+  const log = $('chatLog'), messages = chat?.messages ?? [];
+  chatBusy = !!chat?.waiting || (!!asking && asking.tab === tabId);
   $('sendBtn').disabled = chatBusy;
+  const state = JSON.stringify([messages, chat?.error, chatBusy]);
+  if (state === drawnChat) { log.querySelectorAll('.to-field').forEach(nameInsert); return; } // what they are reading, or have marked, stays where it is
+  drawnChat = state;
+  for (const el of [...log.children]) if (el.id !== 'chatEmpty') el.remove();
+  $('chatEmpty').hidden = messages.length > 0;
+  messages.forEach((m, i) => log.append(m.role === 'assistant' ? replyOf(m, i === messages.length - 1) : node('div', { className: `msg ${m.role}`, textContent: m.content })));
+  if (chat?.error && !chatBusy) log.append(node('div', { className: 'msg err' }, chat.error, node('div', { className: 'msg-acts' }, retryButton('Ask the same question again'))));
+  if (chatBusy) log.append(node('div', { className: 'thinking' }, ...[1, 2, 3].map(() => node('i'))));
+  log.scrollTop = log.scrollHeight;
+}
+/** A reply. What it says in the panel is what goes into the form. */
+function replyOf({ content, of = {}, cut }, isLast) {
+  const text = Markdown.plain(content), acts = node('div', { className: 'msg-acts' }), about = [of.question && `“${shortly(of.question, 60)}”`, of.company && `for ${of.company}`].filter(Boolean).join(' · ');
+  const button = (textContent, title, press, className = '') => node('button', { type: 'button', textContent, title, className, onclick: (e) => press(e.currentTarget) });
+  if (cut) acts.append(node('span', { className: 'msg-for warn', textContent: 'The reply was cut off.' }));
+  if (about) acts.append(node('span', { className: 'msg-for', textContent: about }));
+  if (cut && isLast && !chatBusy) acts.append(button('Continue', 'Let the AI write the rest', () => askChat('hasanify:chatGoOn')));
+  acts.append(nameInsert(button('', '', (b) => insertReply(text, b), 'to-field')), button('Copy', 'Copy this reply', async (b) => {
+    const copied = await toClipboard(text);
+    b.textContent = copied ? 'Copied' : 'Couldn’t copy';
+    b.classList.toggle('done', copied);
+    setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('done'); }, 1400);
+  }));
+  if (isLast && !chat.error && !chatBusy) acts.append(retryButton('Ask again for a different reply'));
+  return node('div', { className: 'msg ai', innerHTML: Markdown.html(content) }, acts);
+}
+const retryButton = (title) => node('button', { type: 'button', textContent: 'Retry', title, onclick: () => askChat('hasanify:chatAgain') });
+function nameInsert(b) {
+  const label = focusTarget ? `Insert into “${shortly(focusTarget.label, 22)}”` : 'Insert into field';
+  if (b.named !== label) Object.assign(b, { named: label, textContent: label, title: focusTarget ? 'Type this reply into the field you last clicked on the page' : 'Click a field on the page first, then press this' }).classList.remove('done');
+  return b;
 }
 
 async function insertReply(text, b) {
   if (!focusTarget || tabId == null) { toast('Click the field on the page first'); return; }
-  try {
-    const res = await chrome.tabs.sendMessage(tabId, { type: 'hasanify:insertText', text }, { frameId: focusTarget.frameId });
-    if (res?.ok) { b.textContent = 'Inserted ✓'; b.classList.add('done'); return; }
-  } catch { /* field gone / navigated */ }
-  try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
-  toast('Couldn’t insert — copied instead');
+  const res = await chrome.tabs.sendMessage(tabId, { type: 'hasanify:insertText', text }, { frameId: focusTarget.frameId }).catch(() => null); // null: its page is gone
+  if (res?.ok) { b.textContent = 'Inserted ✓'; b.classList.add('done'); if (res.note) toast(res.note); return; }
+  toast([res ? res.note || 'That didn’t work.' : 'Click into the field on the page first.', await toClipboard(text) && 'Copied instead.'].filter(Boolean).join(' '));
+}
+async function toClipboard(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* the panel isn't in front */ }
+  const box = node('textarea', { value: text });
+  document.body.append(box);
+  box.select();
+  const copied = document.execCommand('copy');
+  box.remove();
+  return copied;
 }
 
-const saveChat = () => chrome.storage.session?.set({ [CHAT_KEY]: chat.filter((m) => m.role !== 'error') }).catch(() => {});
+// ── Asking ──────────────────────────────────────────────────────────────────
 
-async function askAi() {
+const reads = () => ({ usePage: $('usePage').checked, anyway: isReadAnyway() });
+/** What was written stays in the box until the talk has it. */
+function emptyBox(ask) {
+  if (ask.text && $('chatInput').value.trim() === ask.text) { $('chatInput').value = ''; autosize(); }
+  ask.text = '';
+}
+async function askChat(work, text = '') {
   if (chatBusy) return;
-  chatBusy = true;
+  const mine = asking = { tab: tabId, text, after: chat?.messages.length ?? 0 };
+  sayHint('');
   renderChat();
-  const messages = chat.filter((m) => m.role === 'user' || m.role === 'assistant');
-  let res;
-  try {
-    res = await send('hasanify:aiChat', { messages, tabId, usePage: $('usePage').checked });
-  } catch (err) {
-    res = { ok: false, error: String(err?.message ?? err) };
-  }
-  chatBusy = false;
-  if (res?.ok) chat.push({ role: 'assistant', content: res.reply });
-  else {
-    chat.push({ role: 'error', content: res?.error || 'Something went wrong' });
-    if (res?.needsKey) refreshAiStatus();
-  }
-  saveChat();
-  renderChat();
+  await clearing;
+  const res = await send(work, { tabId: mine.tab, text, ...reads() }).catch(() => null); // null: the worker was stopped, and the talk says so
+  if (asking === mine) asking = null;
+  if (res && !res.hint) emptyBox(mine); else if (res && mine.tab === tabId) sayHint(res.hint);
+  if (res?.needsKey) refreshAiStatus();
+  loadChat();
 }
-
-function sendChat(text) {
-  const t = String(text ?? '').trim();
-  if (!t || chatBusy) return;
-  if (!aiStatus?.configured) { toast('No API key — use Open in Claude / ChatGPT'); return; }
-  chat = chat.filter((m) => m.role !== 'error');
-  chat.push({ role: 'user', content: t });
-  $('chatInput').value = '';
-  autosize();
-  saveChat();
-  askAi();
+/** `aboutJob`: without the posting there is no sense in asking */
+async function sendChat(words, aboutJob = false) {
+  const text = String(words ?? '').trim();
+  if (!text || chatBusy) return;
+  if (!aiStatus) await refreshAiStatus(); // the panel has only just been opened
+  if (!aiStatus?.configured) sayHint('To get answers here, add an API key. Or press “Open in Claude” or “Open in ChatGPT”.', 'Add an API key', () => openDashboard('settings'));
+  else if (!aboutJob || await seesJob(() => sendChat(text, true))) askChat('hasanify:chatAsk', text);
+}
+function newChat() {
+  chatLooks++; // whatever is on its way belongs to the old one
+  asking = null;
+  clearing = send('hasanify:chatClear', { tabId }).catch(() => {});
+  sayHint('');
+  showChat(null, chatPage);
+  $('chatInput').focus();
 }
 
 const HANDOFF_SITES = {
   claude: { name: 'Claude', url: 'https://claude.ai/new' },
   chatgpt: { name: 'ChatGPT', url: 'https://chatgpt.com/' },
 };
+const PASTE_IT = 'Paste your question there with Ctrl+V and press Enter. Then copy the answer and go back to your form.';
 
 /**
  * "Open in Claude / ChatGPT": copy one self-contained prompt (question +
@@ -529,42 +645,18 @@ const HANDOFF_SITES = {
  * Nothing goes in the URL; we never touch the site — the user pastes.
  */
 async function handoff(site, button) {
-  const dest = HANDOFF_SITES[site];
-  const typed = $('chatInput').value.trim();
-  const lastUser = [...chat].reverse().find((m) => m.role === 'user')?.content;
-  if (!typed && !lastUser) { toast('Type your question first'); $('chatInput').focus(); return; }
-  // Open the tab right away (inside the click), so the browser doesn't block it.
-  const tabPromise = chrome.tabs.create({ url: dest.url, active: false });
+  const { name, url } = HANDOFF_SITES[site], id = tabId, text = $('chatInput').value.trim(), messages = [...(chat?.messages ?? []), ...(text ? [{ role: 'user', content: text }] : [])];
+  sayHint('');
   button.disabled = true;
-  const messages = chat.filter((m) => m.role === 'user' || m.role === 'assistant');
-  if (typed) messages.push({ role: 'user', content: typed });
-  let res;
-  try {
-    res = await send('hasanify:aiHandoffPrompt', { messages, tabId, usePage: $('usePage').checked });
-  } catch (err) {
-    res = { ok: false, error: String(err?.message ?? err) };
-  }
+  const res = await send('hasanify:aiHandoffPrompt', { messages, tabId: id, ...reads() }).catch(() => null);
   button.disabled = false;
-  if (!res?.ok) { toast(res?.error || 'Couldn’t build the prompt'); return; }
-  let copied = true;
-  try { await navigator.clipboard.writeText(res.prompt); } catch {
-    const ta = Object.assign(document.createElement('textarea'), { value: res.prompt });
-    document.body.append(ta); ta.select();
-    copied = document.execCommand('copy');
-    ta.remove();
-  }
-  if (!copied) { toast('Couldn’t copy — check clipboard permission'); return; }
-  const tab = await tabPromise.catch(() => null);
-  if (tab?.id != null) chrome.tabs.update(tab.id, { active: true }).catch(() => {});
-  if (typed) {
-    chat.push({ role: 'user', content: typed });
-    $('chatInput').value = '';
-    autosize();
-  }
-  chat.push({ role: 'note', content: `Copied for ${dest.name}. Paste it there with Ctrl+V and press Enter — then copy the answer back into the form.` });
-  saveChat();
-  renderChat();
-  $('aiSetup').hidden = true;
+  if (!res?.ok) { sayHint(res?.hint || res?.error || 'That didn’t work. Please try again.'); $('chatInput').focus(); return; }
+  if (!(await toClipboard(res.prompt))) { sayHint('Hasanify couldn’t copy your question. Click into this panel and press the button again.'); return; }
+  emptyBox({ text });
+  await send('hasanify:chatNote', { tabId: id, text, note: `Copied for ${name}. Paste it there with Ctrl+V and press Enter — then copy the answer back into the form.` }).catch(() => {});
+  loadChat();
+  pasteTab = (await chrome.tabs.create({ url })).id;
+  if (pasteTab === chatTab) sayHint(PASTE_IT); // it is in front already
 }
 
 function autosize() {
@@ -573,27 +665,35 @@ function autosize() {
   ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
 }
 
-async function initChat() {
+function initChat() {
   $('sendBtn').innerHTML = ICONS.send;
-  try { chat = (await chrome.storage.session.get(CHAT_KEY))[CHAT_KEY] ?? []; } catch { chat = []; }
-  renderChat();
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => setView(t.dataset.view));
   $('composer').addEventListener('submit', (e) => { e.preventDefault(); sendChat($('chatInput').value); });
   $('chatInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat($('chatInput').value); }
   });
   $('chatInput').addEventListener('input', autosize);
-  $('chips').addEventListener('click', (e) => {
+  $('chips').addEventListener('click', async (e) => {
     const c = e.target.closest('.chip');
     if (!c) return;
-    if (aiStatus?.configured) sendChat(c.dataset.prompt);
-    else { $('chatInput').value = c.dataset.prompt; autosize(); $('chatInput').focus(); } // then Open in Claude / ChatGPT
+    const { prompt, needs } = c.dataset;
+    if (!aiStatus) await refreshAiStatus();
+    if (aiStatus?.configured) { sendChat(prompt, needs === 'page'); return; }
+    $('chatInput').value = prompt; // then Open in Claude / ChatGPT
+    autosize();
+    $('chatInput').focus();
+    const look = () => seesJob(look);
+    if (needs === 'page') look();
   });
   for (const b of document.querySelectorAll('.handoff-btn')) b.addEventListener('click', () => handoff(b.dataset.site, b));
-  $('newChat').addEventListener('click', () => { chat = []; saveChat(); renderChat(); refreshAiStatus(); $('chatInput').focus(); });
+  $('newChat').addEventListener('click', newChat);
   $('usePage').addEventListener('change', renderChatContext);
+  $('readAnyway').addEventListener('click', () => { readAnyway = chatPage?.url ?? ''; renderChatContext(); });
   $('aiSetupBtn').addEventListener('click', () => openDashboard('settings'));
-  chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && 'hasanify.ai' in changes) refreshAiStatus(); });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && 'hasanify.ai' in changes) refreshAiStatus();
+    if (area === 'session' && 'hasanify.chats' in changes && !$('viewChat').hidden) loadChat();
+  });
   setView(new URLSearchParams(location.search).get('view') || localStorage.getItem('hasanify.panelView') || 'quick');
 }
 
@@ -610,7 +710,7 @@ function openDashboard(hash) {
   renderSettings();
   bindSettings();
   await resolveTab();
-  await initChat();
+  initChat();
 
   $('openDashboard').addEventListener('click', () => openDashboard());
   $('editProfile').addEventListener('click', () => openDashboard());
@@ -619,49 +719,38 @@ function openDashboard(hash) {
   $('search').addEventListener('input', renderProfile);
   $('markApplied').addEventListener('click', () => saveApplication('applied'));
   $('saveLater').addEventListener('click', () => saveApplication('saved'));
-  $('fillBtn').addEventListener('click', async () => {
-    $('fillBtn').disabled = true;
-    $('fillNote').className = 'note';
-    $('fillNote').textContent = 'Filling…';
-    let res;
-    try {
-      res = await chrome.tabs.sendMessage(tabId, { type: 'hasanify:fill', force: true });
-    } catch (err) {
-      res = { ok: false, error: err.message };
-    }
-    $('fillBtn').disabled = false;
-    if (!res?.ok) {
-      $('fillNote').className = 'note err';
-      $('fillNote').textContent = 'Couldn’t fill this page — try reloading it.';
-      return;
-    }
-    const s = res.stats ?? {};
-    $('fillNote').className = 'note ok';
-    $('fillNote').textContent = `Filled ${s.filled ?? 0} field${s.filled === 1 ? '' : 's'}. Review before submitting.`;
-  });
+  $('fillBtn').addEventListener('click', fillPage);
+  for (const id of Object.keys(BOXES)) {
+    $(id).addEventListener('input', () => {
+      corrected.set(tabId, { page: pageInfo ?? { url: shown }, ...corrected.get(tabId), [id]: $(id).value });
+      renderProfile(); // "Why {company}?"
+    });
+  }
 
   // Keep in sync with the browser and with edits made elsewhere.
   chrome.storage.onChanged.addListener(async (changes, area) => {
-    if (area !== 'local') return;
-    if (KEYS.profile in changes || KEYS.settings in changes || KEYS.apps in changes) {
-      await loadAll();
-      renderCounter();
-      renderRecent();
-      renderSettings();
-      renderProfile();
-    }
+    if (area !== 'local' || !STORED.some((key) => key in changes)) return;
+    await loadAll();
+    renderCounter();
+    renderRecent();
+    renderSettings();
+    if ('hasanify.profile' in changes) renderProfile();
+    if ('hasanify.applications' in changes) resolveTab().catch(() => {}); // the job in front may be one of them
   });
-  if (!PINNED_TAB) {
-    chrome.tabs.onActivated.addListener((info) => { if (info.windowId === windowId) resolveTab(); });
-    chrome.tabs.onUpdated.addListener((id, change) => { if (id === tabId && change.status === 'complete') resolveTab(); });
-  }
+  chrome.tabs.onActivated.addListener((info) => { if (info.windowId === windowId) lookAgain(); });
+  chrome.tabs.onUpdated.addListener((id, change) => { if (id === tabId && (change.status === 'complete' || change.url || change.title)) lookAgain(); });
+  document.documentElement.addEventListener('pointerenter', () => { resolveTab().catch(() => {}); });
   chrome.runtime.onMessage.addListener((msg, sender) => {
-    if (msg?.type === 'hasanify:focusTarget' && sender.tab?.id === tabId) {
-      focusTarget = { frameId: sender.frameId ?? 0, label: msg.label, at: msg.at };
-      renderProfile();
-      if (!$('viewChat').hidden && !chatBusy) renderChat();
+    if (msg?.type === 'hasanify:pageStart' && sender.tab?.id === tabId) lookAgain(); // ready long before its pictures are
+    // From the page itself, or from the worker when the page is gone
+    if (msg?.type === 'hasanify:focusTarget' && (sender.tab?.id ?? msg.tabId) === tabId) {
+      const frameId = sender.tab ? sender.frameId ?? 0 : msg.frameId, was = focusTarget;
+      if (msg.gone ? was?.frameId !== frameId : was?.frameId === frameId && was.label === msg.label) return;
+      setTarget(msg.gone ? null : { frameId, label: msg.label, site: msg.site, at: msg.at });
+      if (!$('viewChat').hidden && !chatBusy) { const { scrollTop } = $('chatLog'); renderChat(); $('chatLog').scrollTop = scrollTop; } // its buttons name the field
     }
   });
   // Midnight rollover for "today".
   setInterval(renderCounter, 60_000);
+  lookAgain(); // the page went on meanwhile
 })();
