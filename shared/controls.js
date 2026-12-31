@@ -274,7 +274,7 @@
   // ═════════════════════════════════════════════════════════════════════════
 
   const IGNORED = '[data-hasanify-ignore], [inert]';
-  const CANDIDATE = 'input, textarea, select, button, a, iframe, [contenteditable], [role="combobox"], [role="listbox"], [role="radio"], [role="checkbox"], [role="switch"], [role="spinbutton"], [role="button"], [aria-haspopup], div[onclick], span[onclick]';
+  const CANDIDATE = 'input, textarea, select, button, a, iframe, [contenteditable], [role="combobox"], [role="listbox"], [role="radio"], [role="checkbox"], [role="switch"], [role="spinbutton"], [role="button"], [aria-haspopup], div[onclick], span[onclick], novo-select > [tabindex]';
   const DIALOG = '[role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"]';
   const TYPED = new Set(['text', 'email', 'tel', 'url', 'number', 'search', 'date', 'month', 'week', 'datetime-local']);
   const TOGGLE = '[role="radio"], [role="checkbox"], [role="switch"]';
@@ -302,6 +302,7 @@
 
   /** Is this the arrow or the clear button of a search box next to it? */
   function belongsToBox(el, text) {
+    if (!text && attr(el, 'role') === 'button' && [...(parentOf(el)?.children ?? [])].some((k) => k !== el && attr(k, 'role') === 'combobox')) return true; // PrimeNG: the arrow beside the box that shows the choice
     const name = `${attr(el, 'aria-label')} ${el.title ?? ''} ${text}`.trim();
     if (text && !/^(?:open|close|toggle|show|hide|expand|collapse|clear|remove|menu|options?)\b/i.test(name)) return false;
     for (let n = parentOf(el), i = 0; n && i < 4; n = parentOf(n), i++) if (n.querySelector('input[role="combobox"], input[aria-autocomplete], input[aria-haspopup]')) return true;
@@ -311,10 +312,12 @@
   /** No aria-haspopup, but it says whether it is open, and the list lies right behind it (ADP). */
   const opensList = (el) => !attr(el, 'aria-haspopup') && el.hasAttribute('aria-expanded') && (refs(el, 'aria-controls')[0] ?? parentOf(el)?.querySelector('[role="listbox"]'))?.matches('[role="listbox"]') === true;
   /** A button, link or box that opens a list of answers. */
+  /** Bootstrap: a button without a word above a menu of choices, until something is chosen. */
+  const isBareList = (el) => /^dropdown$/.test(attr(el, 'data-bs-toggle') || attr(el, 'data-toggle')) && !attr(el, 'aria-label') && !el.title && (el.nextElementSibling?.matches('.dropdown-menu') ?? false) && el.nextElementSibling.querySelectorAll('.dropdown-item:not([href])').length > 1;
   function isTrigger(el) {
     if (triggers.has(el)) return true;
     const popup = attr(el, 'aria-haspopup');
-    const plain = el.localName === 'button' || el.localName === 'a' || attr(el, 'role') === 'button';
+    const plain = el.localName === 'button' || el.localName === 'a' || attr(el, 'role') === 'button' || el.matches('novo-select > [tabindex]'); // Bullhorn
     if (!popup && !plain) return false;
     if (popup === 'false' || el.type === 'submit' && !popup && el.localName === 'input') return false;
     if (el.localName === 'a' && !/^(?:#.*|javascript:.*)?$/i.test(attr(el, 'href'))) return false;
@@ -325,7 +328,7 @@
     let yes;
     if (popup === 'listbox' || opensList(el)) yes = !belongsToBox(el, text);
     else if (popup) yes = showsEmpty(text) || (popup !== 'dialog' && !!text && labelNodes(el).length > 0);
-    else yes = showsEmpty(text) && !belongsToBox(el, text);
+    else yes = (showsEmpty(text) || (!text && isBareList(el))) && !belongsToBox(el, text);
     if (yes) triggers.add(el);
     return yes;
   }
@@ -367,7 +370,7 @@
     if (type === 'tel' && !el.readOnly && !/code|country|prefix/i.test(`${attr(el, 'autocomplete')} ${attr(el, 'aria-label')} ${el.name} ${el.placeholder}`)) return 'text'; // the list it announces is the one behind its flag (Tally)
     const box = closest(el, '[role="combobox"], [aria-haspopup="listbox"]');
     const listed = role === 'combobox' || /^(?:list|both)$/.test(attr(el, 'aria-autocomplete')) || /^(?:listbox|true|menu|tree)$/.test(popup) || (box && box !== el) || el.inputMode === 'none' || attr(el, 'data-uxi-widget-type') === 'selectinput'
-      || !!closest(el, '[class*="select__control"], [class*="Select-control"], .selectize-input, .choices, .vs__dropdown-toggle, .ng-select-container');
+      || !!closest(el, '[class*="select__control"], [class*="Select-control"], .selectize-input, .choices, .vs__dropdown-toggle, .ng-select-container, tz-select');
     if (listed) return role === 'spinbutton' ? 'text' : 'combobox';
     if (el.readOnly) return showsEmpty(el.value || el.placeholder) ? 'combobox' : null;
     return MANY.test(el.placeholder) || PICKS.test(el.placeholder) ? 'combobox' : 'text';
@@ -459,9 +462,9 @@
   }
 
   /** Widgets that hide a real <select> and draw their own: the <select> is the better handle. */
-  const SELECT_WIDGET = /select2|chosen|chzn|nice-select|bootstrap-select|ss-main|ui-selectmenu|sumo|multiselect|custom-select|jcf-select/i;
+  const SELECT_WIDGET = /select2|chosen|chzn|nice-select|bootstrap-select|ss-main|ui-selectmenu|sumo|multiselect|custom-select|jcf-select|ms-parent/i;
   function widgetOf(select) {
-    if (select.options.length < 2) return null;
+    if (select.options.length < 2 || closest(select, '.k-multiselect')) return null; // Kendo doesn't look at its <select> again: its own box is the handle, also once there are tags in it
     const near = [select.nextElementSibling, select.nextElementSibling?.nextElementSibling, select.previousElementSibling], up = select.parentElement;
     if (up?.querySelectorAll('select').length === 1 && [...up.children].some((n) => n !== select && n.localName !== 'label' && visible(n) && wordsOf(n))) near.push(up); // the hidden one stands inside of it
     return near.find((n) => n && n.localName !== 'select' && SELECT_WIDGET.test(`${n.className} ${n.id}`) && rendered(n)) ?? null;
@@ -520,6 +523,7 @@
   function usable(el, kind) {
     if (el.matches(':disabled') || attr(el, 'aria-disabled') === 'true') return false;
     if (kind === 'file') return !isReplaced(el) && hasPlace(el);
+    if (kind === 'checkbox' && /cookie/i.test(`${el.id} ${el.name}`)) return false; // of the banner
     if (kind === 'radio' || kind === 'checkbox') return !isFollower(el) && (canSee(el) || labelNodes(el).some(canSee) || (rendered(el) && !!el.parentElement && canSee(el.parentElement)));
     const isDrawn = () => rendered(el) && hasDrawn(el);
     if (kind === 'text' && attr(el, 'role') === 'spinbutton') return canSee(el) || isDrawn();
@@ -608,6 +612,12 @@
     // LinkedIn names every radio button after the question: that is no choice.
     const name = oneLine(attr(m, 'aria-label'));
     if (name && !(field?.members?.length > 1 && field.members.every((x) => oneLine(attr(x, 'aria-label')) === name))) return name;
+    // TalentLyft: "Yes" and "No" are only drawn, as a check mark and a cross.
+    if (m.type === 'radio' && field?.members?.length === 2) {
+      const icon = labels.flatMap((l) => [...l.querySelectorAll('[class]')]).map((n) => attr(n, 'class')).join(' ');
+      if (/(?:^|[\s-])(?:check|tick|thumbs-up)(?:-\w+)?(?=\s|$)/.test(icon) && !/checkmark/.test(icon)) return 'Yes';
+      if (/(?:^|[\s-])(?:times|xmark|cross|close|thumbs-down|ban)(?=\s|$)/.test(icon)) return 'No';
+    }
     // Text right behind the box, then the smallest box around it that says anything.
     for (let s = m.nextSibling; s; s = s.nextSibling) { const t = s.nodeType === Node.TEXT_NODE ? oneLine(s.data) : s.nodeType === Node.ELEMENT_NODE && !s.matches('input, br') ? oneLine(textIn(s)) : ''; if (t) return t; if (s.nodeType === Node.ELEMENT_NODE && s.matches('input')) break; }
     for (let n = parentOf(m), i = 0; n && i < 3; n = parentOf(n), i++) { if (field?.members?.some((x) => x !== m && contains(n, x))) break; const t = oneLine(textIn(n)); if (t) return t; }
@@ -1105,6 +1115,7 @@
     for (const el of all) {
       const kind = kindOf(el);
       if (!kind || !(kind === 'file' ? takesFile(el) : usable(el, kind))) continue;
+      if (closest(el, '.flatpickr-calendar:not(.inline)')) continue; // the month and year of the calendar that belongs to a box
       if ((kind === 'text' || kind === 'combobox') && isListSearch(el)) continue;
       if ((kind === 'radio' || kind === 'checkbox') && el.localName === 'input') { const box = closest(el, TOGGLE); if (box && box !== el) continue; }
       if ((kind === 'radio' || kind === 'checkbox') && el.localName !== 'input' && [...(el.closest('label')?.querySelectorAll(`input[type="${kind}"]`) ?? [])].some((n) => !contains(el, n) && usable(n, kind))) continue; // Jobvite: an icon beside the real one
@@ -1599,7 +1610,7 @@
     if (size > 1) {
       const component = node.localName.includes('-') ? node.localName : ''; // <oc-education-edit-form>
       out.mark = sectionIn([...['data-automation-id', 'data-qa', 'data-test', 'data-testid', 'data-test-id', 'data-cy', 'data-ui', 'id', 'name'].map((a) => attr(node, a)), component].join(' '))?.[0];
-      out.style = sectionIn(attr(node, 'class'))?.[0];
+      out.style = sectionIn(attr(node, 'class').replace(/\S+-id-\d+(?!\S)/g, ''))?.[0]; // "experience-id-2" (Jobylon) says which level the job is for
       if ((out.mark || out.style) && titlesForm(inside())) out.mark = out.style = undefined;
     }
     return out;
@@ -1630,7 +1641,29 @@
    */
   /** One of several blocks drawn alike, one under the other: class="experience-input-wrapper" twice. */
   const isOneOfMany = (n) => !!n && [n.previousElementSibling, n.nextElementSibling].some((x) => x && x.localName === n.localName && x.className === n.className && census.get(x));
+  /** "/candidateEducation/startDate", "experience[0].endDate": the box itself says whose date it is, whatever the blocks around it are called. */
+  const OWN_PATH = /(?:^|[/.\]])(?:candidate|applicant)?_?(education|experience)s?[/.\[]/i;
   function sectionOf(el, said = '') {
+    const found = sectionByPlace(el, said), path = attr(el, 'name') || el.id || (el.previousElementSibling?.matches('input[type="hidden"][name]') ? el.previousElementSibling.name : ''); // flatpickr draws a box without a name behind the real one
+    if (!found.kind && !found.title && !OWN_PATH.test(path)) { const near = sectionByNeighbours(el); if (near) return { ...found, ...near }; }
+    const own = found.title || found.heads.length ? null : OWN_PATH.exec(path)?.[1].toLowerCase();
+    return own && found.kind !== own && [null, 'experience', 'education'].includes(found.kind) ? { ...found, kind: own, root: null, ordinal: null } : found;
+  }
+  /** No heading says it, but the boxes around it do: an employer, a title and a start date are one job (Manatal). */
+  function sectionByNeighbours(el) {
+    for (let n = parentOf(el), i = 0; n && i < 5; n = parentOf(n), i++) {
+      const boxes = [...n.querySelectorAll('input:not([type="hidden"]), select, textarea')], find = (rx) => boxes.find((b) => rx.test(attr(b, 'name')));
+      if (boxes.length > 14) return null;
+      const from = find(/^(?:start|from|began)[a-z_-]*$/i), firm = find(/^(?:employer|company|organi[sz]ation)(?:_?name)?$/i), school = find(/^(?:school|institution|university)(?:_?name)?$/i);
+      if (school && firm) return null; // a job and a school in one form
+      if (!from || find(/e-?mail|phone/i) || !(school || (firm && find(/^(?:job_?)?(?:title|position)$/i)))) continue;
+      let root = school ?? firm;
+      while (root !== n && !contains(root, from)) root = parentOf(root);
+      return contains(root, el) ? { kind: school ? 'education' : 'experience', root } : null; // the rest of the form stands around it
+    }
+    return null;
+  }
+  function sectionByPlace(el, said) {
     const none = { kind: null, root: null, ordinal: null, heads: [], title: '' };
     const heads = [];
     let byName = null, byStyle = null, oneOfMany = null, passed = false, nth = null, inner = null, place = null;
@@ -1742,6 +1775,19 @@
     const kids = [...childrenOf(row)], from = kids.findIndex((k) => k === a || contains(k, a)), to = kids.findIndex((k) => k === b || contains(k, b));
     return kids.slice(from + 1, to).some((k) => linesOf(k).some((l) => !NOISE.test(l.text)));
   }
+  /** "Expected compensation" over a list of currencies and boxes that only say "Enter amount", "Min", "Max" or nothing: the words of that row. */
+  const MONEY = /\b(?:salary|compensation|pay|wages?|remuneration)\b/, JUST_AMOUNT = /^(?:(?:enter|your|the) )*(?:amount|min(?:imum)?|max(?:imum)?)$|^0(?: 00)?$/;
+  function moneyRow(field) {
+    for (let n = anchorOf(field), up = parentOf(n), i = 0; up && up.localName !== 'body' && i < 8; n = up, up = parentOf(up), i++) {
+      const kids = [...childrenOf(up)];
+      for (const k of kids.slice(0, Math.max(0, kids.indexOf(n))).reverse()) {
+        const lines = linesOf(k).map((l) => l.text).filter((t) => t && !NOISE.test(t)), hit = lines.findLast((t) => MONEY.test(norm(t)) && norm(t).split(' ').length <= 14);
+        if (hit) return hit.replace(MUST, ' ').trim();
+        if ((census.get(k) ?? 0) > 1 || lines.some((t) => t.length > 25)) return '';
+      }
+    }
+    return '';
+  }
   function describe(field) {
     const { el, kind } = field, amount = unitOf(field), explicitly = oneLine(labelNodes(el).map((l) => l.textContent).join(' ')) || oneLine(attr(el, 'aria-label'));
     if (amount && (!explicitly || /^(?:per|period|unit|frequency|type)$/.test(norm(explicitly)))) {
@@ -1774,6 +1820,8 @@
     const shared = !explicit && !near.text && !range ? sharedLabel(field) : null;
     let said = explicit || (range && (!near.text || range.side === 'start') ? range.text : '') || (named && (!near.text || near.generic || near.heading || near.after || near.text.length > 80) ? placeholder : near.generic && label ? label : near.text) || (shared?.mine ? shared.text : '') || label || twinLabel(field);
     if (field.spot && isGeneric(said)) said = field.spot.text;
+    if (kind === 'text' && (!said || JUST_AMOUNT.test(norm(said)))) { const row = moneyRow(field); if (row) said = /^max/.test(norm(said)) ? `Maximum of: ${row}` : row; }
+    if (!said && (kind === 'combobox' || kind === 'listbox') && /^(?:[$€£₹] ?)?\(?[A-Z]{3}\)?\b|\b(?:dollar|euro|peso|pound|rupee)s?\b/i.test(shown(field)) && !/\b(?:current|present|last)\b/i.test(moneyRow(field) || 'current')) said = 'Salary currency';
     if (kind === 'file' && !explicit && (said.length > 80 || !DOCUMENT.test(norm(said)))) said = openerOf(field) || said;
     if (isDialList(field) && !/\b(?:code|country|prefix|vorwahl|indicatif|prefijo|landnummer)\b/i.test(said)) said = 'Phone country code';
     const hints = refs(el, 'aria-describedby').filter((n) => rendered(n) && !n.matches(SKIP_NEAR)).map((n) => oneLine(textIn(n))).filter((t) => t && !NOISE.test(t) && t !== said);
@@ -1815,7 +1863,8 @@
     if (field.kind !== 'text') return '';
     for (let n = parentOf(field.el), i = 0; n && i < 3 && !holdsOthers(n, field); n = parentOf(n), i++) {
       const near = [...childrenOf(n)].filter((k) => k.nodeType === Node.TEXT_NODE || (k.nodeType === Node.ELEMENT_NODE && !contains(k, field.el) && k.localName !== 'label' && rendered(k)));
-      const words = near.map((k) => (k.nodeType === Node.TEXT_NODE ? oneLine(k.data) : oneLine(textIn(k, { max: 60 })))).filter((t) => t && t.length <= 16);
+      const money = (k) => { const c = k.nodeType === Node.ELEMENT_NODE ? (k.matches('input') ? k : k.querySelector('input')) : null; return c?.readOnly && /currency/i.test(`${c.name} ${c.id}`) ? c.value : ''; }; // Keka: "INR" in a box of its own nobody can change
+      const words = near.map((k) => (k.nodeType === Node.TEXT_NODE ? oneLine(k.data) : money(k) || oneLine(textIn(k, { max: 60 })))).filter((t) => t && t.length <= 16);
       if (words.length) return words.join(' ');
     }
     return '';
@@ -1903,14 +1952,19 @@
     return bare[0] ?? '';
   }
 
-  const isMarked = (label) => STAR.test(label) || /\(required\)\s*$/i.test(label);
+  const isMarked = (label) => STAR.test(label) || /[*✱∗]\s*:\s*$/.test(label) || /\(required\)\s*$/i.test(label);
   function isRequired(field, label) {
     const els = [...elementsOf(field), field.container, heldList(field)].filter(Boolean);
     if (els.some((e) => e.required === true || attr(e, 'aria-required') === 'true')) return true;
     if (isMarked(label ?? '')) return true;
     const box = field.members?.length > 1 || field.kind === 'date' ? groupBox(field) : null;
     const names = box ? [box.querySelector('legend'), ...refs(box, 'aria-labelledby')] : [...labelNodes(field.el), ...refs(field.el, 'aria-labelledby')];
-    return names.some((n) => n && !holdsOthers(n, field) && starred(n));
+    return names.some((n) => n && !holdsOthers(n, field) && (starred(n) || starBeside(n)));
+  }
+  /** "<label>Degree</label> <span>*</span>:": the star stands behind the name, not in it. */
+  function starBeside(name) {
+    for (let n = name.nextSibling, i = 0; n && i < 3; n = n.nextSibling, i++) { const t = oneLine(n.textContent ?? ''); if (t) return n.nodeType !== Node.COMMENT_NODE && /^[*✱∗]\s*:?$/.test(t); }
+    return false;
   }
   /** A star that only the stylesheet draws, or a mark whose words are for screen readers. */
   function starred(name) {
@@ -1936,7 +1990,7 @@
   // 5. What does it hold?
   // ═════════════════════════════════════════════════════════════════════════
 
-  const CHOSEN = '[class*="single-value" i], [class*="singlevalue" i], [class*="multi-value" i], [class*="multivalue" i], [class*="selection-item"], [data-automation-id="selectedItem"], .select2-chosen, .select2-selection__rendered, .chosen-single, .vs__selected, .ng-value, .choices__item--selectable:not(.choices__item--choice, .choices__placeholder), .selectize-input > .item, .Select-value';
+  const CHOSEN = '.k-multiselect .k-chip-label, .k-dropdownlist .k-input-value-text, [class*="single-value" i], [class*="singlevalue" i], [class*="multi-value" i], [class*="multivalue" i], [class*="selection-item"], [data-automation-id="selectedItem"], .select2-chosen, .select2-selection__rendered, .chosen-single, .vs__selected, .ng-value, .choices__item--selectable:not(.choices__item--choice, .choices__placeholder), .selectize-input > .item, .Select-value';
 
   /** Tom Select, and Ant Design since version 6. */
   const ANSWER = `${CHOSEN}, .ts-control > .item, [class*="select" i][class*="has-value" i]`;
@@ -2047,7 +2101,7 @@
 
   // A click of ours must never send the form or leave the page, whatever the button's type or link says.
   let acting = 0;
-  addEventListener('submit', (e) => { if (acting) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  addEventListener('submit', (e) => { if (acting && !maySend) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   addEventListener('click', (e) => { if (acting && e.composedPath().some((n) => n.localName === 'a')) e.preventDefault(); });
 
   /** Focus changes and editing commands of ours make the browser send events of its own, trusted ones: all of them arrive while this runs. */
@@ -2082,12 +2136,22 @@
   }
 
   /** Pointer, mouse and click events of one left click. Stops when the page removes the element halfway (lists that close on mouse down). */
-  function press(el) {
+  /** `sends`: a button like "Add another job", for which the page goes to the server and comes back. No other press of ours sends a form. */
+  let maySend = false;
+  function press(el, { sends = false } = {}) {
+    maySend = sends;
+    try { pressOn(el); } finally { maySend = false; }
+  }
+  function pressOn(el) {
     const r = el.getBoundingClientRect();
     const base = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
     const pointer = (type, more) => el.isConnected && fire(el, new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, ...more }));
     const mouse = (type, more) => el.isConnected && fire(el, new MouseEvent(type, { ...base, ...more }));
-    pointer('pointerover'); pointer('pointerenter', { bubbles: false }); mouse('mouseover'); mouse('mouseenter', { bubbles: false }); pointer('pointermove'); mouse('mousemove');
+    pointer('pointerover'); mouse('mouseover');
+    // The mouse also enters what stands around the target. Some lists take the row it is on, not the one that is pressed (Bullhorn).
+    const around = [el]; for (let n = parentOf(el); n && around.length < 6; n = parentOf(n)) around.unshift(n);
+    for (const n of around) if (n.isConnected) { fire(n, new PointerEvent('pointerenter', { ...base, bubbles: false, pointerId: 1, pointerType: 'mouse', isPrimary: true })); fire(n, new MouseEvent('mouseenter', { ...base, bubbles: false })); }
+    pointer('pointermove'); mouse('mousemove');
     pointer('pointerdown', { buttons: 1 }); mouse('mousedown', { buttons: 1, detail: 1 });
     pointer('pointerup'); mouse('mouseup', { detail: 1 }); mouse('click', { detail: 1 });
   }
@@ -2125,6 +2189,8 @@
     return !!el.value && el.value !== before;
   }
   function type(el, text) {
+    // Backspace in an empty box takes the last tag out again (Select2, Choices.js).
+    if (!text && el.value === '') { fire(el, new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward', data: null })); return undefined; }
     const last = text.at(-1) ?? 'Backspace';
     const free = fire(el, keyEvent('keydown', last));
     if (el.isContentEditable && !el.matches('input, textarea')) return typeRich(el, text); // a box in an editable page is still a box
@@ -2220,7 +2286,7 @@
 
   /** Boxes that turn each entry into a tag when Enter is pressed: their class says so, their words do, or they did it before. */
   const TAG_BOX = '[data-scope="tags-input"], [class*="tagsinput" i], [class*="tags-input" i], [class*="taginput" i], [class*="tag-input" i], [class*="token-input" i], [class*="chip-input" i]';
-  const isTagBox = ({ el, words }) => el.localName === 'input' && (tagged.has(el) || saysEnter(el.placeholder) || [words?.label, words?.above, words?.hint].some((t) => saysEnter(t, { each: true })) || !!parentOf(el)?.closest(TAG_BOX));
+  const isTagBox = ({ el, words }) => el.localName === 'input' && (tagged.has(el) || saysEnter(el.placeholder) || /^\W*add (?:a |new |another )*(?:skill|tag)\b/i.test(el.placeholder) || [words?.label, words?.above, words?.hint].some((t) => saysEnter(t, { each: true })) || !!parentOf(el)?.closest(TAG_BOX));
   const tagged = new WeakMap(); // the entries of ours, by box
   /** "Press Enter after each skill". Without the "each", outside of the box, Enter may be the way to the next question. */
   const saysEnter = (text, { each = false } = {}) => String(text ?? '').split(/[.!?\n]/).map(norm).some((t) => /\b(?:press|hit|use|using|with|by|mit|sur|pulsa\w*|presiona\w*|pressione) (?:the |la touche )?(?:enter|return|entree|intro)\b|\benter (?:key|taste|drucken)\b|\beingabetaste\b/.test(t)
@@ -2287,6 +2353,7 @@
         giveWay(el);
         if (key !== 'typed') stroke(el, key);
         ok = await came(item, before, key === 'Enter' ? 200 : 60);
+        if (!ok && key === 'Enter' && way && el.value) { stroke(el, key); ok = await came(item, before, 200); } // the first one only opened its hint again (Choices.js)
         if (ok) { way = key; break; }
       }
       if (!ok) break;
@@ -2495,7 +2562,7 @@
     '[role="option"]', '[role="menuitem"]', '[role="menuitemradio"]', '[role="menuitemcheckbox"]', '[role="treeitem"]',
     '[data-automation-id="promptOption"]', '[data-automation-id="menuItem"]', '[class*="select__option"]',
     '.select2-results__option', '.select2-result-selectable', '.chosen-results > li', '.pac-item', '.dropdown-location', '.ui-menu-item',
-    '.tt-suggestion', '.autocomplete-suggestion', '.vs__dropdown-option', '.ng-option', '.ant-select-item-option', '.selectize-dropdown-content .option', '.choices__item--choice',
+    '.tt-suggestion', '.autocomplete-suggestion', '.vs__dropdown-option', '.ng-option', '.ant-select-item-option', '.selectize-dropdown-content .option', '.choices__item--choice', '.novo-select-list > li', 'novo-list-item',
   ].join(', ');
   const EMPTY_ROW = /^(?:no (?:options?|results?|matches|items?|data|records?|locations?|suggestions?)\b.*|nothing found.*|not found.*|0 results.*|(?:start )?typ(?:e|ing) .*|please (?:enter|type) .*|keep typing.*|enter .* characters.*|press enter to .*)$/i;
   const LOADING = /^(?:loading|searching|please wait|fetching)\b.{0,20}$/i;
@@ -2529,6 +2596,7 @@
   function tickOf(row) {
     const box = row.querySelector('input[type="checkbox"], input[type="radio"]') ?? (row.hasAttribute('aria-checked') ? row : row.querySelector('[aria-checked]'));
     if (box) return box.localName === 'input' ? box.checked : attr(box, 'aria-checked') === 'true';
+    if (row.matches('.select2-results__option--selectable')) return row.matches('.select2-results__option--selected'); // here "aria-selected" also stands on the row the mouse is on
     const item = closest(row, '[aria-selected]') ?? row.querySelector('[aria-selected]');
     return item && closest(item, '[aria-multiselectable="true"]') ? attr(item, 'aria-selected') === 'true' || attr(item, 'data-state') === 'checked' : null;
   }
@@ -2639,7 +2707,7 @@
       const rows = all.filter((r) => r.text && rowEnabled(r.el) && !LOADING.test(r.text) && !EMPTY_ROW.test(r.text));
       const boxes = rows.length ? [] : [...this.lists(), ...this.appeared()].filter(rendered);
       const says = rows.length ? '' : all.map((r) => r.text).join(' ') || boxes.map((b) => oneLine(textIn(b, { max: 300 }))).filter((t) => t && t.length < 200).join(' ');
-      const loading = !rows.length && (/\b(?:loading|searching|fetching)\b/i.test(says) || boxes.some((b) => attr(b, 'aria-busy') === 'true' || b.querySelector('[aria-busy="true"], [role="progressbar"]')));
+      const loading = !rows.length && ((/\b(?:loading|searching|fetching)\b/i.test(says) && !/^no (?:options?|results?|matches)\b/i.test(says)) || boxes.some((b) => attr(b, 'aria-busy') === 'true' || b.querySelector('[aria-busy="true"], [role="progressbar"]')));
       return { rows, loading, empty: !rows.length && !!says && !loading, sig: `${rows.length}|${rows.slice(0, 40).map((r) => r.text).join('|')}|${says || title}` };
     }
     expanded() {
@@ -2730,7 +2798,7 @@
     taken(before) { const v = read(this.field); return v && v !== before && !(this.typed.has(norm(v)) && norm(this.searchBox()?.value) === norm(v)) ? v : ''; }
 
     /** All rows of a list that only draws the part in view. */
-    async everything(limit = 600) {
+    async everything(limit = 600, { grows = false } = {}) { // grows: more rows come when the end of the list is reached
       const seen = new Map();
       const first = this.look().rows;
       const box = scrollerOf(first[0]?.el);
@@ -2738,7 +2806,7 @@
       note();
       if (!box || box.scrollHeight <= box.clientHeight + 4) return [...seen.values()];
       const rowHeight = first[0].el.getBoundingClientRect().height || 30;
-      if (box.scrollHeight / rowHeight < first.length * 1.25 && !(Number(attr(first[0].el, 'aria-setsize')) > first.length)) return [...seen.values()];
+      if (!grows && box.scrollHeight / rowHeight < first.length * 1.25 && !(Number(attr(first[0].el, 'aria-setsize')) > first.length)) return [...seen.values()];
       for (let top = 0; top < box.scrollHeight && seen.size < limit; top += Math.max(40, box.clientHeight * 0.8)) { box.scrollTop = top; fire(box, new Event('scroll')); await sleep(50); step(); note(); }
       this.scrolled = box;
       return [...seen.values()];

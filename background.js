@@ -37,7 +37,8 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 
   // Written once more by the new version: new keys get their defaults, files move out of the profile.
   // Older versions kept the key of the AI where scripts in web pages can read it: asking for the connection moves it.
-  await Promise.all([Store.changeProfile(() => {}), Store.changeSettings({}), Provider.config(), chrome.storage.local.remove('hasanify.aiCache')]);
+  const { list } = await Store.getClients();
+  await Promise.all([...list.map(({ id }) => Store.changeProfile(() => {}, id)), Store.changeSettings({}), Provider.config(), chrome.storage.local.remove('hasanify.aiCache')]);
 
   // Pages that are already open still run the OLD scripts, whose connection to the extension is dead: buttons that do
   // nothing. Fresh ones keep open applications working without a reload.
@@ -70,13 +71,14 @@ async function profileChanged(res) {
   announce({ profile: true });
   return res;
 }
+async function clientsChanged(res) { if (res.ok) announce({ profile: true }); return res; }
 async function settingsChanged(res) { announce({ settings: res.settings }); return res; }
 
 // ───────────────────────────────────────────────────────────────────────────
 // What is remembered about a tab, for as long as the browser runs
 // ───────────────────────────────────────────────────────────────────────────
 
-const TAB_STATE = ['armed', 'notes', 'stats', 'focus', 'applying', 'sent', 'learned', 'ai'];
+const TAB_STATE = ['armed', 'notes', 'stats', 'focus', 'applying', 'sent', 'learned', 'ai', 'client'];
 const tabKey = (what, tabId) => `hasanify.${what}.${tabId}`;
 const getTab = async (what, tabId) => (tabId == null ? undefined : (await chrome.storage.session.get(tabKey(what, tabId)))[tabKey(what, tabId)]);
 const setTab = (what, tabId, value) => (value == null ? chrome.storage.session.remove(tabKey(what, tabId)) : chrome.storage.session.set({ [tabKey(what, tabId)]: value }));
@@ -90,6 +92,37 @@ chrome.tabs.onReplaced.addListener(async (tabId, before) => {
     await setTab(what, before, null);
   }
 });
+
+// Whose application is in a tab? From the first fill on it belongs to one client, also when another one is chosen meanwhile:
+// its next pages are filled for the same client, and what comes from it is stored with them.
+const CLIENT_KEPT_MS = 60 * 60 * 1000;
+/** → the id of the client whose application this tab holds, or null */
+async function clientOfTab(tabId) {
+  const of = await getTab('client', tabId);
+  return of && Date.now() - of.at < CLIENT_KEPT_MS && (await Store.getClients()).list.some((c) => c.id === of.id) ? of.id : null;
+}
+const keepClient = (tabId, id, url) => inTurn('tabClient', async () => {
+  if (tabId == null || !id) return;
+  await setTab('client', tabId, { id, url: url || (await getTab('client', tabId))?.url || '', at: Date.now() });
+});
+/** Another job was opened in the tab: it is for the client who is chosen now. */
+const clientLeaves = (tabId, page) => inTurn('tabClient', async () => {
+  const of = await getTab('client', tabId);
+  if (of?.url && Address.same(of.url, page) === false) await setTab('client', tabId, null);
+});
+/** Who is meant by a message. Pages and screens say whose profile they have; before that, it is the tab's client, or the chosen one. */
+const whoIn = async (msg, tabId) => msg.client ?? await clientOfTab(tabId) ?? (await Store.getClients()).active;
+/** For the screens. `here`: whose application the tab holds, when it isn't the chosen client's */
+async function clientsFor(tabId) {
+  const { active, list } = await Store.getClients(), of = tabId == null ? null : await clientOfTab(tabId);
+  return { ok: true, active, list: list.map(({ id, name }) => ({ id, name: name || (list.length > 1 ? 'Client without a name' : '') })), here: of && of !== active ? of : null };
+}
+/** The form in this tab once more from the start, for the client who is chosen now. */
+async function startOver(tabId) {
+  for (const what of TAB_STATE) await setTab(what, tabId, null);
+  await chrome.tabs.reload(tabId);
+  return { ok: true };
+}
 
 async function getActiveTabId() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -192,14 +225,14 @@ async function triggerFill(tabId) {
 }
 
 /** Asked fresh, so it is right whatever happened since. The name of the board often comes from a frame. */
-async function tabStatus(tabId) {
+async function tabStatus(tabId, client) {
   let answers;
   try { answers = await inFrames(tabId, STATUS); } catch (err) { return { ok: false, error: NOT_HERE, detail: String(err?.message ?? err) }; }
   const parts = answers.filter((a) => a.result).map((a) => ({ frameId: a.frameId, ...a.result }));
   const top = parts.find((p) => p.frameId === 0) ?? {}, forms = parts.filter((p) => p.total || p.known).sort((a, b) => b.total - a.total);
   const first = (key) => [top, ...forms].map((p) => p[key]).find(Boolean) ?? '';
   const status = { ...sumOf(parts), running: parts.length > 0, armed: parts.some((p) => p.armed), known: parts.some((p) => p.known), title: first('title'), company: first('company'), ats: first('ats'), url: first('url') };
-  return { ok: true, status, entry: (status.url && findJob(await getApps(), status)) || null }; // its job in the list of applications
+  return { ok: true, status, entry: (status.url && findJob(await getApps(client), status)) || null }; // its job in the list of applications
 }
 
 /** The number on the toolbar button: what is filled on this page, in all frames. */
@@ -300,7 +333,7 @@ async function setStatus(entry, status, by) {
 /** What was recorded last in a tab: "Submit" may turn out not to be the end. */
 const SENT_KEPT_MS = 30 * 60 * 1000;
 
-const logApplication = (app, { tabId, frameId = 0 } = {}) => changeApps(async (apps) => {
+const logApplication = (app, { tabId, frameId = 0, client } = {}) => changeApps(async (apps) => {
   if (!app?.url) return { ok: false, error: 'No URL' };
   const known = findJob(apps, app), was = known ? structuredClone(known) : null, entry = known ?? newEntry(app, 'auto');
   for (const key of ['title', 'company', 'ats']) entry[key] ||= String(app[key] ?? '');
@@ -313,7 +346,7 @@ const logApplication = (app, { tabId, frameId = 0 } = {}) => changeApps(async (a
   }
   if (app.page && app.host) await recordSiteStats({ host: app.host, id: app.page, submitted: true }, { only: 'submitted' }); // the page that was filled, perhaps an earlier one
   return { ok: true, id: entry.id, created: !known };
-});
+}, client);
 
 /**
  * The application that was filled in this tab and not sent yet. Its last page often only sums it up, and doesn't say which job it is.
@@ -329,35 +362,35 @@ async function applyingIn(tabId, frameId, page) {
 }
 
 /** From the side panel: "Save for later" and "Mark as applied", with the title and company as they are written there. */
-const saveApplication = (app, status) => changeApps(async (apps) => {
+const saveApplication = (app, status, client) => changeApps(async (apps) => {
   if (!app?.url) return { ok: false, error: 'Open the job page first.' };
   const known = findJob(apps, app), entry = known ?? newEntry(app, 'manual');
   for (const key of ['title', 'company', 'ats']) if (app[key]) entry[key] = String(app[key]);
   if (status !== 'applied') entry.status ??= 'saved'; else if (!['interview', 'offer'].includes(entry.status)) await setStatus(entry, 'applied', 'you');
   if (!known) apps.push(entry);
   return { ok: true, id: entry.id, created: !known, status: entry.status };
-});
+}, client);
 
 const EDITABLE = ['status', 'title', 'company', 'url', 'notes', 'resume', 'appliedAt', 'followUpAt', 'followedUpAt'];
-const changeApplication = (id, patch) => changeApps(async (apps) => {
+const changeApplication = (id, patch, client) => changeApps(async (apps) => {
   const entry = apps.find((a) => a.id === id);
   if (!entry) return { ok: false, error: 'This application is no longer in the list' };
   const { status, ...rest } = patch ?? {};
   if (status) await setStatus(entry, status, 'you');
   for (const key of EDITABLE) if (key in rest) entry[key] = rest[key];
   return { ok: true };
-});
-const addApplication = (app) => changeApps(async (apps) => {
+}, client);
+const addApplication = (app, client) => changeApps(async (apps) => {
   const entry = newEntry(app ?? {}, 'manual');
   await setStatus(entry, app?.status || 'saved', 'you');
   apps.push(entry);
   return { ok: true, id: entry.id };
-});
-const removeApplication = (id) => changeApps((apps) => {
+}, client);
+const removeApplication = (id, client) => changeApps((apps) => {
   const at = apps.findIndex((a) => a.id === id);
   if (at >= 0) apps.splice(at, 1);
   return { ok: at >= 0 };
-});
+}, client);
 
 /** A document starts in a tab where an application was recorded a moment ago. Only the first one can be its next step. */
 const countSince = (tabId, frameId) => inTurn('applications', async () => {
@@ -372,7 +405,7 @@ const countSince = (tabId, frameId) => inTurn('applications', async () => {
  * The site asks for more after "Submit": it was the end of a step, or the form was refused. The entry goes back to
  * what it was; what the user changed in it since then stays.
  */
-const takeBackApplication = (app, { tabId, frameId = 0, here }) => changeApps(async (apps) => {
+const takeBackApplication = (app, { tabId, frameId = 0, here, client }) => changeApps(async (apps) => {
   const sent = await getTab('sent', tabId), no = { ok: true, undone: false };
   if (!sent || Date.now() - sent.at > SENT_KEPT_MS) return no;
   if (!here && !sameJob(sent.app, app) && !(Address.same(sent.app.url, app.url) && Address.namesJob(app.url))) return no;
@@ -393,7 +426,7 @@ const takeBackApplication = (app, { tabId, frameId = 0, here }) => changeApps(as
     }
   }
   return { ok: true, undone: true, applying };
-});
+}, client);
 
 // ───────────────────────────────────────────────────────────────────────────
 // Learning: answers the user gave, and questions Hasanify missed
@@ -401,8 +434,8 @@ const takeBackApplication = (app, { tabId, frameId = 0, here }) => changeApps(as
 
 const COMPANIES_KEY = 'hasanify.companies';   // employers of applications filled (newest first)
 const SITE_NOTES_KEY = 'hasanify.siteNotes';   // { [site]: { slow, pressed, at } }
-const MISSED_KEY = 'hasanify.missed';          // { [key]: { question, count, firstSeen, lastSeen, hosts, reason, required } }
-const MISSED_IGNORED_KEY = 'hasanify.missedIgnored'; // [key]
+const MISSED = 'missed';                       // of each client: { [key]: { question, count, firstSeen, lastSeen, hosts, reason, required } }
+const MISSED_IGNORED = 'missedIgnored';        // of each client: [key]
 const MISSED_CAP = 400;
 const SITE_NOTES_CAP = 1000;
 
@@ -412,7 +445,7 @@ const DRAFTS_CAP = 60;
  * `draft` names the box it was given in. When they change it there once more, the one from before is taken back first:
  * it was on its way to this one, and may have replaced something that is still true.
  */
-async function learnAnswer({ question, answer, kind, host, ctx, under, draft }, tabId) {
+async function learnAnswer({ question, answer, kind, host, ctx, under, draft }, tabId, client) {
   const text = (x) => String(x ?? ''), entry = {
     question: text(question), answer: text(answer), isRegex: false, source: 'learned', kind: text(kind), learnedFrom: text(host), updatedAt: Date.now(),
     ...(ctx ? { ctx: Object.fromEntries(['site', 'employer', 'seniority', 'remote', 'country'].map((k) => [k, text(ctx[k])])) } : {}),
@@ -427,17 +460,17 @@ async function learnAnswer({ question, answer, kind, host, ctx, under, draft }, 
     Recall.forget(list, drafts[draft]);
     drafts[draft] = Recall.keep(list, entry);
     if (draft && tabId != null) await setTab('learned', tabId, Object.fromEntries(Object.entries(drafts).sort(([, a], [, b]) => b.is.updatedAt - a.is.updatedAt).slice(0, DRAFTS_CAP)));
-  }));
+  }, client));
 }
 /** They put the answer back as it was before: there was nothing to learn. */
-const unlearnAnswer = async ({ draft }, tabId) => profileChanged(await Store.changeProfile(async (profile) => {
+const unlearnAnswer = async ({ draft }, tabId, client) => profileChanged(await Store.changeProfile(async (profile) => {
   const { [draft]: saved, ...others } = (await getTab('learned', tabId)) ?? {};
   if (!saved || !Recall.forget(profile.customAnswers ?? [], saved)) return { ok: false, error: 'This answer isn’t remembered any more.' };
   await setTab('learned', tabId, others);
-}));
+}, client));
 
-const recordMissed = (items, host) => inTurn('missed', async () => {
-  const [missed, ignored] = await Promise.all([local(MISSED_KEY, {}), local(MISSED_IGNORED_KEY, [])]), now = Date.now();
+const recordMissed = (items, host, client) => Store.forClient('missed', client, async (id) => {
+  const at = Store.keyOf(MISSED, id), [missed, ignored] = await Promise.all([local(at, {}), local(Store.keyOf(MISSED_IGNORED, id), [])]), now = Date.now();
   for (const it of items ?? []) {
     if (!it?.key || ignored.includes(it.key)) continue;
     const row = missed[it.key] ??= { question: it.question, count: 0, firstSeen: now };
@@ -447,13 +480,13 @@ const recordMissed = (items, host) => inTurn('missed', async () => {
   }
   for (const [key, row] of Object.entries(missed)) if (Recall.isBare(row.question)) delete missed[key]; // "If yes, please explain" can't be answered in a list
   for (const key of Object.keys(missed).sort((a, b) => missed[b].lastSeen - missed[a].lastSeen).slice(MISSED_CAP)) delete missed[key];
-  await chrome.storage.local.set({ [MISSED_KEY]: missed });
+  await chrome.storage.local.set({ [at]: missed });
   return { ok: true };
 });
 /** `on: false` brings it back as it was: its row stays, and only this list says that it is ignored. */
-const ignoreMissed = (key, on = true) => inTurn('missed', async () => {
-  const others = (await local(MISSED_IGNORED_KEY, [])).filter((k) => k !== key);
-  await chrome.storage.local.set({ [MISSED_IGNORED_KEY]: on ? [...others, key] : others });
+const ignoreMissed = (key, on = true, client) => Store.forClient('missed', client, async (id) => {
+  const at = Store.keyOf(MISSED_IGNORED, id), others = (await local(at, [])).filter((k) => k !== key);
+  await chrome.storage.local.set({ [at]: on ? [...others, key] : others });
   return { ok: true };
 });
 
@@ -548,6 +581,7 @@ async function applicationArrived(tabId) {
   const sent = await getTab('sent', tabId);
   if (!sent) return { ok: true };
   await setTab('sent', tabId, null);
+  await setTab('client', tabId, null);
   await inTurn('tabNotes', async () => {
     const pages = (await getTab('notes', tabId)) ?? {}, { url } = sent.app;
     await setTab('notes', tabId, Object.fromEntries(Object.entries(pages).filter(([p]) => hostOf(p) !== hostOf(url) || Address.same(p, url) === false)));
@@ -579,7 +613,7 @@ async function aiReady(msg, tabId) {
 }
 async function aiResolve(msg, tabId) {
   if (!(await getSettings()).aiAssist) return { ok: false };
-  return Ai.resolve(msg, await getProfile(), { before: () => aiPause(tabId, Address.key(msg.page), { counts: true }) });
+  return Ai.resolve(msg, await getProfile(await whoIn(msg, tabId)), { before: () => aiPause(tabId, Address.key(msg.page), { counts: true }) });
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -590,23 +624,29 @@ async function aiResolve(msg, tabId) {
 const tellFrame = (tabId, frameId, message) => chrome.tabs.sendMessage(tabId, message, { frameId }).then((res) => res ?? { ok: false, lost: true }, () => ({ ok: false, lost: true }));
 
 /** What the chat does beside a page, with the place where the applicant clicked last. */
-const beside = (work) => async (msg) => work(msg, await getTab('focus', msg.tabId));
+const beside = (work) => async (msg) => work({ ...msg, client: await whoIn(msg, msg.tabId) }, await getTab('focus', msg.tabId));
 
 /** From the extension's own screens only: popup, side panel, dashboard. */
 const FOR_SCREENS = {
-  'hasanify:getProfile': async () => ({ ok: true, profile: await getProfile() }),
+  'hasanify:getProfile': async (msg) => { const client = await whoIn(msg, msg.tabId); return { ok: true, client, profile: await getProfile(client) }; },
+  // Whose applications are these? For those who apply on behalf of others.
+  'hasanify:getClients': (msg) => clientsFor(msg.tabId),
+  'hasanify:chooseClient': async (msg) => clientsChanged(await Store.chooseClient(msg.id)),
+  'hasanify:addClient': async (msg) => clientsChanged(await Store.addClient(msg.name)),
+  'hasanify:removeClient': async (msg) => clientsChanged(await Store.removeClient(msg.id)),
+  'hasanify:startOver': (msg) => startOver(msg.tabId),
   'hasanify:getSettings': async () => ({ ok: true, settings: await getSettings() }),
   'hasanify:changeSettings': async (msg) => settingsChanged(await Store.changeSettings(msg.patch)),
   // With `base`, the profile the screen started from, only what was changed there is changed.
-  'hasanify:saveProfile': async (msg) => profileChanged(await Store.saveProfile(msg.profile, msg.base)),
-  'hasanify:saveFile': async (msg) => profileChanged(await Store.saveFile(msg.kind, msg.file)),
-  'hasanify:exportProfile': async () => ({ ok: true, profile: await Store.exportProfile() }),
-  'hasanify:ignoreMissed': (msg) => ignoreMissed(msg.key, msg.on),
+  'hasanify:saveProfile': async (msg) => profileChanged(await Store.saveProfile(msg.profile, msg.base, msg.client)),
+  'hasanify:saveFile': async (msg) => profileChanged(await Store.saveFile(msg.kind, msg.file, msg.client)),
+  'hasanify:exportProfile': async (msg) => ({ ok: true, profile: await Store.exportProfile(msg.client) }),
+  'hasanify:ignoreMissed': (msg) => ignoreMissed(msg.key, msg.on, msg.client),
   'hasanify:clearSiteStats': () => clearSiteStats(),
 
   // The open page
   'hasanify:fillTab': async (msg) => { const tabId = msg.tabId ?? await getActiveTabId(); return tabId == null ? { ok: false, error: NOT_HERE } : triggerFill(tabId); },
-  'hasanify:tabStatus': async (msg) => { const tabId = msg.tabId ?? await getActiveTabId(); return tabId == null ? { ok: false, error: NOT_HERE } : tabStatus(tabId); },
+  'hasanify:tabStatus': async (msg) => { const tabId = msg.tabId ?? await getActiveTabId(); return tabId == null ? { ok: false, error: NOT_HERE } : tabStatus(tabId, await whoIn(msg, tabId)); },
   'hasanify:getFocusTarget': async (msg) => ({ ok: true, target: (await getTab('focus', msg.tabId)) ?? null }),
   // For support: how the form of the page is built, without what is typed in it.
   'hasanify:collectDiagnostics': async (msg) => {
@@ -618,10 +658,10 @@ const FOR_SCREENS = {
   },
 
   // Applications tracker
-  'hasanify:saveApplication': (msg) => saveApplication(msg.app, msg.status),
-  'hasanify:addApplication': (msg) => addApplication(msg.app),
-  'hasanify:changeApplication': (msg) => changeApplication(msg.id, msg.patch),
-  'hasanify:removeApplication': (msg) => removeApplication(msg.id),
+  'hasanify:saveApplication': (msg) => saveApplication(msg.app, msg.status, msg.client),
+  'hasanify:addApplication': (msg) => addApplication(msg.app, msg.client),
+  'hasanify:changeApplication': (msg) => changeApplication(msg.id, msg.patch, msg.client),
+  'hasanify:removeApplication': (msg) => removeApplication(msg.id, msg.client),
 
   // AI: web pages must never drive the user's key.
   'hasanify:aiGetConfig': async () => ({ ok: true, config: await Provider.config() }),
@@ -636,7 +676,7 @@ const FOR_SCREENS = {
   'hasanify:chatAgain': beside(Chat.again),
   'hasanify:chatGoOn': beside(Chat.goOn),
   'hasanify:chatNote': beside(Chat.note),
-  'hasanify:chatClear': (msg) => Chat.clear(msg),
+  'hasanify:chatClear': async (msg) => Chat.clear({ ...msg, client: await whoIn(msg, msg.tabId) }),
   // "Open in Claude / ChatGPT": the same context as one message to paste (no API key needed).
   'hasanify:aiHandoffPrompt': beside(Chat.handoff),
 };
@@ -647,18 +687,19 @@ const HANDLERS = {
   // Every frame of every page, when it starts: only what decides whether there is something to do.
   'hasanify:pageStart': async (msg, sender) => {
     const tabId = sender.tab?.id, frameId = sender.frameId ?? 0;
-    if (frameId === 0) await pageBegins(tabId, msg.since);
+    if (frameId === 0) { await pageBegins(tabId, msg.since); await clientLeaves(tabId, msg.page); }
     await focusLeaves(tabId, frameId, msg.since);
     const [settings, sites, notes, sent, armed] = await Promise.all([getSettings(), local(SITE_NOTES_KEY, {}), getTabNotes(tabId, msg.page), countSince(tabId, frameId), isTabArmed(tabId, msg.site, msg.around)]);
     return { ok: true, settings, siteNote: sites[msg.site] ?? null, notes, sent, applying: await applyingIn(tabId, frameId, msg.page), ...armed };
   },
   // A frame that has something to fill.
-  'hasanify:getContext': async (msg) => {
-    const [profile, settings, companies, apps, sites] = await Promise.all([getProfile(), getSettings(), local(COMPANIES_KEY, []), getApps(), local(SITE_NOTES_KEY, {})]);
-    return { ok: true, profile, settings, companies: [...new Set([...companies, ...apps.map((a) => a.company).filter(Boolean)])], siteNote: sites[msg.site] ?? null };
+  'hasanify:getContext': async (msg, sender) => {
+    const { active, list } = await Store.getClients(), held = list.some((c) => c.id === msg.held) ? msg.held : null, client = held ?? await clientOfTab(sender.tab?.id) ?? active; // `held`: their answers stand in the form
+    const [profile, settings, companies, apps, sites] = await Promise.all([getProfile(client), getSettings(), local(COMPANIES_KEY, []), getApps(client), local(SITE_NOTES_KEY, {})]);
+    return { ok: true, client, clientName: list.length > 1 ? list.find((c) => c.id === client)?.name || 'Client without a name' : '', profile, settings, companies: [...new Set([...companies, ...apps.map((a) => a.company).filter(Boolean)])], siteNote: sites[msg.site] ?? null };
   },
   // The bytes of the resume, at the moment it is attached
-  'hasanify:getFile': async (msg) => ({ ok: true, file: await Store.getFile(msg.kind) }),
+  'hasanify:getFile': async (msg, sender) => ({ ok: true, file: await Store.getFile(msg.kind, await whoIn(msg, sender.tab?.id)) }),
 
   // What the applicant changed, emptied or deleted on this page, and files already sent
   'hasanify:tabNotes': (msg, sender) => setTabNotes(sender.tab?.id, msg.page, msg.notes).then(() => ({ ok: true })),
@@ -669,32 +710,32 @@ const HANDLERS = {
     const { all, fill } = chosen, frame = all.find((f) => f.frameId === sender.frameId);
     return { ok: true, seen: !!frame?.size.every((side) => side >= 8), mine: fill.some((f) => f.frameId === sender.frameId), asked: !!all.find((f) => f.frameId === 0)?.armed, site: frame?.site.split('/')[0] ?? '' };
   },
-  'hasanify:setTabArmed': (msg, sender) => setTabArmed(sender.tab?.id, msg.site, !!msg.armed).then(() => ({ ok: true })),
+  'hasanify:setTabArmed': (msg, sender) => (msg.armed ? keepClient(sender.tab?.id, msg.client) : Promise.resolve()).then(() => setTabArmed(sender.tab?.id, msg.site, !!msg.armed)).then(() => ({ ok: true })),
   'hasanify:siteNote': (msg) => noteSite(msg.site, msg.note),
   'hasanify:noteCompany': (msg) => noteCompany(msg.company),
 
   // An application was filled, or a part of it …
   'hasanify:applying': async (msg, sender) => {
-    if (sender.tab?.id != null) await setTab('applying', sender.tab.id, { ...msg.app, at: Date.now() });
+    if (sender.tab?.id != null) { await setTab('applying', sender.tab.id, { ...msg.app, at: Date.now() }); await keepClient(sender.tab.id, msg.client, msg.app?.url); }
     return { ok: true };
   },
   // … the applicant pressed its last button …
   'hasanify:logApplication': async (msg, sender) => {
-    const res = await logApplication(msg.app, { tabId: sender.tab?.id, frameId: sender.frameId });
+    const res = await logApplication(msg.app, { tabId: sender.tab?.id, frameId: sender.frameId, client: await whoIn(msg, sender.tab?.id) });
     if (msg.arrived) await applicationArrived(sender.tab?.id); // the page says thank you already
     return res;
   },
   // … and it wasn't sent after all: another step follows, or the site refused the form.
-  'hasanify:notSent': (msg, sender) => takeBackApplication(msg.app, { tabId: sender.tab?.id, frameId: sender.frameId, here: !!msg.here }),
+  'hasanify:notSent': (msg, sender) => takeBackApplication(msg.app, { tabId: sender.tab?.id, frameId: sender.frameId, here: !!msg.here, client: msg.client }),
   // The page says thank you.
   'hasanify:arrived': (msg, sender) => applicationArrived(sender.tab?.id),
 
   // After each run
   'hasanify:report': (msg, sender) => recordReport(sender.tab?.id, sender.frameId ?? 0, msg.stats).then(() => ({ ok: true })),
   'hasanify:siteStats': (msg) => recordSiteStats(msg.snap),
-  'hasanify:recordMissed': (msg) => recordMissed(msg.items, msg.host),
-  'hasanify:learnAnswer': (msg, sender) => learnAnswer(msg, sender.tab?.id),
-  'hasanify:unlearnAnswer': (msg, sender) => unlearnAnswer(msg, sender.tab?.id),
+  'hasanify:recordMissed': (msg) => recordMissed(msg.items, msg.host, msg.client),
+  'hasanify:learnAnswer': (msg, sender) => learnAnswer(msg, sender.tab?.id, msg.client),
+  'hasanify:unlearnAnswer': (msg, sender) => unlearnAnswer(msg, sender.tab?.id, msg.client),
   // Questions the rules couldn't answer: is there an AI to ask, and what does it say?
   'hasanify:aiReady': (msg, sender) => aiReady(msg, sender.tab?.id),
   'hasanify:aiResolve': (msg, sender) => aiResolve(msg, sender.tab?.id),

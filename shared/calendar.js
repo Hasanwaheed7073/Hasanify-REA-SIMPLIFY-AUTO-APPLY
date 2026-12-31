@@ -105,6 +105,7 @@
   function dateOn(cell, grid) {
     for (let n = cell, i = 0; n && n !== grid && i < 3; n = C.parentOf(n), i++) {
       for (const a of ['data-date', 'data-day', 'datetime', 'data-value', 'title', 'aria-label', 'data-timestamp']) {
+        if (a === 'data-value' && n.matches('.k-link, .k-calendar-td')) continue; // Kendo counts its months from 0 there; the title has the date in words
         const v = attr(n, a);
         if (/^\d{11,14}$/.test(v)) { const d = new Date(Number(v)); return { y: d.getFullYear(), m: d.getMonth() + 1 }; }
         const at = v.length > 7 && /\d{4}/.test(v) ? headline(v) : null;
@@ -137,7 +138,7 @@
     const make = (view) => (cells, _, all) => {
       const grid = around(cells), grids = all.map(around), own15 = view === 'days' ? dateOn(cells[14], grid) : null;
       const head = headOf(grid, box, grids);
-      return { view, cells, grid, box, ...head, ...(own15 ?? {}) };
+      return { view, cells, grid, box, ...head, ...(own15 ?? {}), slides: !!own15 && !!head.m && head.m !== own15.m && !!C.closest(grid, '.k-calendar') };
     };
     return [...days.map(make('days')), ...months.map(make('months')), ...years.map(make('years'))];
   }
@@ -304,12 +305,15 @@
   async function choosing(opening, date, { quick, longest }) {
     const dead = new Set(), end = now() + longest;
     const moved = async (sig, ms = 420) => { for (const till = now() + ms; now() < till;) { await sleep(12); const s = signature(opening.look()); if (s !== sig) return true; } return false; };
-    let chosen = false;
+    let chosen = false, slides = 0;
     for (let i = 0; i < 500 && now() < end; i++) {
       C.step();
       const list = opening.look();
       if (!list.length) return chosen ? 'picked' : 'lost';
       const sig = signature(list);
+      // Kendo slides from month to month: the title may already be another one than the days below it.
+      if (list[0].view === 'days' && list[0].y && list[0].m && list[0].cells.length >= 28 && (list[0].slides || list[0].cells.length !== new Date(list[0].y, list[0].m, 0).getDate()) && ++slides < 25) { await sleep(40); continue; }
+      slides = 0;
       const here = list.find((c) => c.view === 'days' && c.y === date.y && c.m === date.m);
       if (here) {
         const cell = here.cells[(date.d || 1) - 1];

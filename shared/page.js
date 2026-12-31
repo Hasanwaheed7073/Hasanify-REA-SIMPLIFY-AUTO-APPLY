@@ -501,8 +501,18 @@
     kept.set(what, { key, at: now, value });
     return value;
   }
-  const info = (url, doc) => (doc ? infoOf(url, doc) : fresh('info', infoOf));
-  const job = (url, doc) => (doc ? jobOf(url, doc) : fresh('job', jobOf));
+  /** "Senior Data Analyst | Northgate Outfitters" stood in the tab before the application began in the same page: later the employer stands nowhere (BrassRing). */
+  const titles = new Set();
+  const noteTitle = () => { if (document.title && titles.size < 30) titles.add(document.title); };
+  function employerBefore(title) {
+    noteTitle();
+    if (!title) return '';
+    for (const t of titles) { const parts = t.split(/\s+\|\s+/); if (parts.length === 2 && norm(parts[0]) === norm(title) && parts[1].length < 60 && !/\b(?:careers?|jobs?|apply|application|home|search|login)\b/i.test(parts[1])) return parts[1].trim(); }
+    return '';
+  }
+  const info = (url, doc) => (doc ? infoOf(url, doc) : fresh('info', (...a) => { const it = infoOf(...a); return it.company ? it : { ...it, company: employerBefore(it.title) }; }));
+  const job = (url, doc) => (doc ? jobOf(url, doc) : fresh('job', (...a) => { const it = jobOf(...a); return it.employer ? it : { ...it, employer: employerBefore(it.title) }; }));
+  if (document.head) { noteTitle(); new MutationObserver(noteTitle).observe(document.head, { subtree: true, childList: true, characterData: true }); }
 
   /** Is this page run by a job board, on the board's address or on the employer's? Nothing but applications (and what leads to them) is there. */
   const hosted = () => isApplicationHost(location.href) || fresh('hosted', (url, doc) => !boardOf(new URL(url)) && !!builtBy(doc));

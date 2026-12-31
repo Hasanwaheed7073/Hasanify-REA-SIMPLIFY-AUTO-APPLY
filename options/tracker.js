@@ -16,7 +16,7 @@
 'use strict';
 
 (() => {
-  const APPS_KEY = 'hasanify.applications';
+  let APPS_KEY; // of the client this page shows
   const DAY = 86400000;
   const STATUS = {
     saved: 'Saved', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', withdrawn: 'Withdrawn',
@@ -289,5 +289,5 @@
   });
   addEventListener('pagehide', () => { finish(); saveDrafts(); });
 
-  drawings.push(load().then(render));
+  drawings.push(booted.then(() => { APPS_KEY = keyOf('applications', CLIENT); return load(); }).then(render));
 })();

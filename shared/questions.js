@@ -593,6 +593,7 @@
 
   function workHistory(raw, t, F, env) {
     if (/^(?:are you )?(?:currently|presently) (?:employed|working)$|^(?:do you have a job|are you employed)$|^current(?:ly)? (?:employed|working)\b(?! (?:for|at|by|in|with|on))/.test(t)) return F.jobs.length ? yes(F.jobs.some((j) => j.current), 'experience.employed') : ask('experience.employed');
+    if (/\b(?:members?|relatives?|anyone|spouse|partner)\b.{0,30}\b(?:family|household|yours?|relat\w+)\b|\b(?:family|household) members?\b|\brelatives?\b/.test(t)) return null; // about somebody else
     const employer = employerIn(raw, env);
     if (!employer || !F.jobs.length) return null;
     if (/\bstill\b/.test(t)) return ask('experience.employed'); // about an employer named in another field
@@ -1165,7 +1166,7 @@
       case 'address.full': return a.line1 && a.city ? make.street(a, [a.line1, a.line2, a.city, join(a.state, a.postalCode), F.home !== 'US' && a.country].filter(Boolean).join(', ')) : null;
       case 'address.line1': return a.line1 ? make.street(a) : null;
       case 'address.line2': return text(a.line2);
-      case 'address.city': return a.city ? { ...make.place(a, 'any', { text: a.city }), candidates: [a.city] } : null;
+      case 'address.city': { const state = Places.resolveAddress(a).stateName; return a.city ? { ...make.place(a, 'any', { text: a.city }), candidates: [a.city], ...(state && { searches: [`${a.city} ${Places.state(state, F.home)?.name ?? a.state}`] }) } : null; }
       case 'address.state': { const s = Places.state(a.state, F.home); return a.state ? { ...make.place(a, 'any', { text: a.state }), candidates: [a.state, s?.name, s?.code].filter(Boolean) } : null; }
       case 'address.postalCode': return text(a.postalCode, /^\d{5}(?=-?\d{4}$)/.exec(a.postalCode)?.[0]);
       case 'address.country': return a.country ? countryAnswer(F.home, a.country, a) : null;
@@ -1180,18 +1181,20 @@
       case 'links.portfolio': return text(p.links?.portfolio || p.links?.website);
       // A second box for a website gets the next address, not the same one again.
       case 'links.website': return text([...new Set([p.links?.website, p.links?.portfolio, p.links?.github, ...(p.links?.other ?? []).map((o) => o?.url ?? o)].filter(Boolean))][at.index ?? 0]);
-      case 'experience.company': return text(job.company);
+      case 'experience.company': return job.company ? companyAnswer(job.company) : null;
       case 'experience.title': case 'experience.function': return text(job.title);
-      case 'experience.location': return text(job.location);
+      case 'experience.location': return entryLocation(job.location, F.home);
       case 'experience.companyPlace': return job.company ? text([job.company, job.location].filter(Boolean).join(', ')) : null;
       case 'experience.city': case 'experience.state': case 'experience.country': return entryPlace(job.location, key, F.home);
       case 'experience.description': return text(job.description);
       case 'experience.current': return F.jobs[at.index ?? 0] ? make.bool(!!job.current, { truth: (x) => { const m = NOW_OR_THEN.exec(norm(x)); return m ? !!m[1] === !!job.current : null; } }) : null;
+      case 'experience.latest': return job.company ? make.bool((at.index ?? 0) === 0) : null;
       case 'experience.dates': return text(span(job));
       case 'education.dates': return text(span(edu));
       case 'experience.startDate': return date(job.startDate);
       case 'experience.endDate': return job.current ? untilNow(at.field) : date(job.endDate);
-      case 'experience.totalYears': return F.years == null ? null : { ...make.number(F.years, { exact: F.months / 12 }), review: at.field?.options || at.field?.kind !== 'text' ? 'Picked from your work history — check the range' : 'Counted from your work history' };
+      case 'experience.totalYears': if (F.months != null && !at.field?.options && /\bmonths\b/.test(norm(at.raw)) && !/\byears?\b/.test(norm(at.raw).replace(/\byears of\b/g, ''))) return { ...make.number(F.months), review: 'Counted from your work history' };
+        return F.years == null ? null : { ...make.number(F.years, { exact: F.months / 12 }), review: at.field?.options || at.field?.kind !== 'text' ? 'Picked from your work history — check the range' : 'Counted from your work history' };
       case 'education.school': return edu.school ? schoolAnswer(edu.school) : null;
       case 'education.degree': return edu.degree ? make.degree(edu.degree, { field: edu.fieldOfStudy }) : null;
       case 'education.highestDegree': { const top = highest(F, norm(at.raw)), unranked = F.schools.find((e) => e !== top && e.degree && O.degreeLevel(e.degree) == null && F.finished(e));
@@ -1199,11 +1202,12 @@
       case 'education.fieldOfStudy': return text(edu.fieldOfStudy);
       case 'education.minor': return text(edu.minor);
       case 'education.gpa': return edu.gpa ? gradeAnswer(edu.gpa, at) : null;
-      case 'education.location': return text(edu.location);
+      case 'education.location': return entryLocation(edu.location, F.home);
       case 'education.schoolPlace': return edu.school ? text([edu.school, edu.location].filter(Boolean).join(', ')) : null;
       case 'education.city': case 'education.state': case 'education.country': return entryPlace(edu.location, key, F.home);
       case 'education.schoolType': { const l = O.degreeLevel(edu.degree); return l == null ? null : l >= 4 ? text('Graduate School', 'College/University', 'University', 'College') : l >= 2 ? text('College/University', 'University', 'College', 'Undergraduate') : l === 1 ? text('High School', 'Secondary School') : null; }
       case 'education.completed': return edu.school ? make.bool(F.finished(edu)) : null;
+      case 'education.status': { if (!edu.school) return null; const over = F.finished(edu); return { type: 'status', text: over ? 'Completed' : 'Still attending', select: (opts) => { const hit = opts.find((o) => (over ? SCHOOL_OVER : SCHOOL_ON).test(norm(o.text))); return hit ? { i: hit.i, score: 95 } : null; } }; }
       case 'education.current': return F.schools[at.index ?? 0] ? make.bool(!!edu.current) : null;
       case 'education.now': { const now = F.schools.find((e) => !F.finished(e)); return now?.school ? schoolAnswer(now.school) : null; }
       case 'education.startDate': return date(edu.startDate);
@@ -1240,14 +1244,17 @@
       case 'screening.workplace': return workplaceAnswer(p.screening, at.field);
       case 'prefs.salaryPeriod': return !pr.desiredSalary ? null : text(...{ year: ['Yearly', 'Annual', 'Annually', 'per year', 'Year', 'per annum', 'Salary', 'Salaried', 'Yr'], month: ['Monthly', 'per month', 'Month', 'Mo'], week: ['Weekly', 'per week', 'Week', 'Wk'], day: ['Daily', 'per day', 'Day', 'Da'], hour: ['Hourly', 'per hour', 'Hour', 'Hr'] }[pr.salaryPeriod || 'year']);
       case 'prefs.noticeUnit': { const unit = /\b(day|week|month)/.exec(norm(pr.noticePeriod))?.[1]; return unit ? text(`${unit}s`, unit, `${unit} s`) : null; }
-      case 'prefs.salaryCurrency': return pr.salaryCurrency ? make.text([pr.salaryCurrency, ...({ USD: ['US Dollar', '$'], EUR: ['Euro', '€'], GBP: ['British Pound', '£'] }[pr.salaryCurrency] ?? [])]) : null;
+      case 'prefs.salaryCurrency': return pr.salaryCurrency ? make.text([pr.salaryCurrency, ...({ USD: ['US Dollar', 'United States Dollar', '$'], EUR: ['Euro', '€'], GBP: ['British Pound', '£'] }[pr.salaryCurrency] ?? [])]) : null;
       case 'prefs.notice': {
         const r = O.durationRange(pr.noticePeriod);
         if (!pr.noticePeriod || r) return r ? make.duration(r.lo, { text: pr.noticePeriod }) : null;
         // "15": days or weeks? In a text box the reader sees what the applicant wrote.
         return !/^\s*\d+\s*$/.test(pr.noticePeriod) || (at.field?.type !== 'number' && !at.field?.options && !O.durationUnit(at.raw)) ? make.text(pr.noticePeriod) : null;
       }
-      case 'prefs.earliestStart': return date(pr.earliestStartDate);
+      case 'prefs.earliestStart': { // "2 weeks", "1 month" in the list: how long they are bound counts when the date itself isn't there
+        const day = date(pr.earliestStartDate), bound = O.durationRange(pr.noticePeriod);
+        return !bound || !day?.select ? day : { ...day, select: (opts) => day.select(opts) ?? (opts.filter((o) => O.durationRange(o.text)).length >= opts.length / 2 ? make.duration(bound.lo, { text: pr.noticePeriod }).select(opts) : null) };
+      }
       case 'prefs.source': return pr.howDidYouHear ? make.source(pr.howDidYouHear) : null;
       case 'diversity.gender': return d.gender ? make.gender(d.gender, { trans: norm(d.transgender) === 'yes' }) : null;
       case 'diversity.race': return d.race ? make.race(d.race, { detail: d.raceDetail, hispanic: norm(d.hispanicOrLatino) === 'yes' }) : null;
@@ -1330,6 +1337,20 @@
     return { ...make.place(at, part, { text: at[part] }), candidates: [at[part]] };
   }
 
+  function entryLocation(location, home) {
+    const at = placeOf(location, home), said = String(location ?? '').trim();
+    return !said ? null : at.city ? { ...make.place(at, 'any', { text: said }), candidates: [said] } : make.text(said);
+  }
+
+  /** An employer in a list of suggestions: only the very same one, "Contoso Retail Group" is another company than "Contoso Retail". */
+  function companyAnswer(company) {
+    const same = (s) => norm(s).replace(/ (?:inc|incorporated|llc|ltd|limited|corp|corporation|co|company|gmbh|plc)$/, ''), mine = same(company);
+    return { ...make.text(company), select: (opts) => {
+      const hit = opts.find((o) => norm(o.text) === norm(company)) ?? opts.find((o) => same(o.text) === mine) ?? opts.find((o) => /^(?:add|use|create)\b/i.test(o.text) && norm(o.text).endsWith(` ${norm(company)}`));
+      return hit ? { i: hit.i, score: 100 } : null;
+    } };
+  }
+
   function schoolAnswer(school) {
     const same = make.text(school);
     const key = (s) => norm(s).replace(/\b(?:the|at|of|in)\b/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1370,7 +1391,7 @@
   /** How the applicant writes a period: "$45/hr", "3200 €/Monat", "55k p.a.", "40 LPA". */
   const PAID_PER = [['hour', /\b(?:h|hrs?|hour\w*|std|stunde\w*)\b/], ['day', /\b(?:days?|daily|tag\w*)\b/], ['week', /\b(?:wk|week\w*|woche\w*)\b/], ['month', /\b(?:mo|mth|month\w*|p ?m|monat\w*|mois|mes)\b/], ['year', /\b(?:yr|year\w*|annual\w*|annum|p ?a|lpa|lakhs?|crores?|jahr\w*)\b/]];
   /** "Expected CTC in Lacs": the box takes 35, not 3500000. */
-  const COUNTED_IN = [[1e7, /\bcrores?\b/], [1e5, /\bla(?:kh|c)s?\b|\blpa\b/]];
+  const COUNTED_IN = [[1e3, /\bthousands\b/], [1e7, /\bcrores?\b/], [1e5, /\bla(?:kh|c)s?\b|\blpa\b/]];
   /** { amount, period } of a salary in the applicant's words: the lower end of a range; amount null for "Negotiable". */
   function payOf(words) {
     const amount = /\d+(?:\.\d+)?/.exec(O.digits(String(words ?? '').replace(/\b\d{1,3}(?: \d{3})+\b(?! ?%)/g, (n) => n.replace(/ /g, ''))))?.[0], t = norm(words).replace(/(\d)(?=[a-z])/g, '$1 ');
@@ -1390,10 +1411,11 @@
     // An hourly rate in a list that goes up to 150,000: a year's pay is meant.
     const wanted = asked ?? (mine === 'hour' && at.field?.options?.some((o) => +(/\d+$/.exec(O.digits(o).replace(/\D+$/, ''))?.[0] ?? 0) > 5000) ? 'year' : mine);
     const convert = !!mine && mine !== wanted;
-    const unit = at.field?.options ? 1 : COUNTED_IN.find(([, rx]) => rx.test(`${asks} ${norm(at.field?.beside)}`))?.[0] ?? 1;
+    const small = at.field?.options?.length && Math.max(...at.field.options.map((o) => +(/\d+$/.exec(O.digits(o).replace(/\D+$/, ''))?.[0] ?? 0))) < 1000; // "30-40" in a list of lakhs
+    const unit = at.field?.options && !small ? 1 : COUNTED_IN.find(([, rx]) => rx.test(`${asks} ${norm(at.field?.beside)}`))?.[0] ?? 1;
     const whole = convert ? Math.round((amount * PER_YEAR[mine]) / PER_YEAR[wanted]) : amount, value = unit > 1 ? +(whole / unit).toFixed(2) : whole;
     // "PKR 250000 per month" can't be mistaken for dollars a year.
-    const foreign = money.is === 'unknown';
+    const foreign = money.is === 'unknown' || (!at.field?.options && /\b(?:includ\w*|state|specify|with|and) (?:the )?currency\b/.test(asks));
     const text = numeric || convert || unit > 1 ? String(value) : [foreign && !CURRENCIES[money.mine]?.test(words.toLowerCase()) ? money.mine : '', words, !asked && !period && mine && mine !== 'year' ? `per ${mine}` : ''].filter(Boolean).join(' ');
     return { ...make.number(value, { text }), review: convert ? `Converted from your ${mine}ly salary`.replace('dayly', 'daily') : foreign ? `Your salary is in ${money.mine}` : '' };
   }
@@ -1469,8 +1491,8 @@
   const TEXTISH = ['text', 'textarea', 'combobox', 'select', 'listbox'];
   const CHOICE = ['select', 'radio', 'combobox', 'listbox', 'checkbox', 'checkbox-group', 'text', 'textarea'];
   const YES_NO = ['checkbox', 'select', 'radio', 'combobox', 'listbox'];
-  const STARTS = /\bstart(?:ed)?\b|^from\b|\b(?:date|month|year|dates|worked|employed|attended) from\b|\bfrom (?:date|month|year|mm)\b|\bbeg[iau]n|\bdate of joining\b|\bjoining date\b/;
-  const ENDS = /\bend(?:ed)?\b|^to(?: (?:date|month|year|present|mm)\b|$)|\b(?:date|month|year|worked|employed|attended|job|school|work) to\b|\bto (?:date|month|year|mm)\b|\buntil\b|\bfinish/;
+  const STARTS = /\bstart(?:ed)?\b|^from\b|\b(?:date|month|year|dates|worked|employed|attended) from\b|\bemployment from$|\bfrom (?:date|month|year|mm)\b|\bbeg[iau]n|\bdate of joining\b|\bjoining date\b/;
+  const ENDS = /\bend(?:ed)?\b|^to(?: (?:date|month|year|present|mm)\b|$)|\b(?:date|month|year|worked|employed|attended|job|school|work) to\b|\bemployment to$|\bto (?:date|month|year|mm)\b|\buntil\b|\bfinish/;
   const onlyWords = (list) => new RegExp(`^(?:(?:${('current currently most more recent recently latest last present previous prior past former first second third fourth fifth next 1st 2nd 3rd 4th 5th to no nr number your my the a an and or of at in for with if any is was name official legal ' + list).split(' ').join('|')}|\\d+)(?: |$))*$`);
   const onlyThese = (list) => new RegExp(`^(?:(?:${list.split(' ').join('|')})(?: |$))*$`);
   /** "I am currently working in this role", "To present": any other word makes it another question ("May we contact your current employer?"). */
@@ -1485,9 +1507,10 @@
   const DEFS = [
     { key: 'documents.coverLetterFile', kinds: ['file'], match: /cover(?:ing)? ?letter|motivation letter/ },
     { key: 'documents.resume', kinds: ['file'], match: /resume|\bcv\b|curriculum|lebenslauf/, exclude: /cover/ },
-    { key: 'documents.coverLetterText', kinds: ['textarea'], match: /cover(?:ing)? ?letter/ },
+    { key: 'documents.coverLetterText', kinds: ['textarea'], match: /cover(?:ing)? ?letter|^letter of (?:interest|motivation|intent)$/ },
 
     { key: 'experience.current', section: 'experience', kinds: YES_NO, yesno: true, match: /\b(?:current|currently|present|presently|ongoing|still|(?:until|till|to) (?:now|date|present)|work(?:ing)? here)\b/, only: onlyThese(GOES_ON) },
+    { key: 'experience.latest', section: 'experience', kinds: YES_NO, yesno: true, match: /^this is my (?:current or )?most recent (?:work experience|job|position|employer|employment|role)$/ },
     { key: 'experience.dates', section: 'experience', kinds: ['text'], match: BOTH_DATES, whole: true },
     { key: 'experience.startDate', section: 'experience', date: true, kinds: TEXTISH, match: STARTS },
     { key: 'experience.endDate', section: 'experience', date: true, kinds: TEXTISH, match: ENDS },
@@ -1538,7 +1561,7 @@
     { key: 'personal.phoneExtension', kinds: TEXTISH, autocomplete: ['tel-extension'], match: /\b(?:tele)?phone (?:number )?ext(?:ension)?\b|^ext(?:ension)?(?: number)?\b/, exclude: /option|file|date|deadline/ },
     { key: 'personal.phoneCountryCode', kinds: TEXTISH, autocomplete: ['tel-country-code'], match: /country (?:phone |area )?code|dial(?:ing)? code|phone (?:country|prefix)|calling code|country region code/ },
     { key: 'personal.phoneType', kinds: ['select', 'listbox', 'combobox', 'radio'], match: /phone (?:device |number )?type|type of phone/ },
-    { key: 'personal.phone', kinds: TEXTISH, autocomplete: ['tel', 'tel-national'], types: ['tel'], match: /\bphone|mobile|\bcell\b|telephone|contact number/, exclude: /secondary|alternat|additional|second\b|code|extension|\bext\b|\btype\b|device|consent|text message|sms|preference/ },
+    { key: 'personal.phone', kinds: TEXTISH, autocomplete: ['tel', 'tel-national'], types: ['tel'], match: /\bphone|mobile|\bcell\b|telephone|contact number|^(?:e ?g |ex |example )?(?:1 )?\d{3} \d{3} \d{4}$/, exclude: /secondary|alternat|additional|second\b|code|extension|\bext\b|\btype\b|device|consent|text message|sms|preference/ },
 
     { key: 'address.line2', kinds: TEXTISH, autocomplete: ['address-line2'], match: /(?:address|street) ?(?:address )?(?:line )?(?:2|two)\b|\baddress cont\w*|\badditional address (?:line|info\w*|details?)\b|apartment|\bapt\b|suite|\bunit\b/, exclude: /duration|notice|period|salary|business|measure/ },
     { key: 'address.line1', kinds: TEXTISH, autocomplete: ['address-line1', 'street-address'], match: /address (?:line )?1|street|^address$|mailing address|home address|residential address|\baddress\b/, exclude: /e ?mail|ip address|web|url|line (?:[23]|two|three)\b|(?:address|street) ?[23]\b|\baddress cont\w*|\badditional address\b|\bcity\b|\bstate\b|\bzip\b|postal|country|\bcep\b|\bpin ?code\b|\beircode\b|\b(?:form|mode|style) of address\b|\btype\b|\b(?:years?|months?|long|length|time|since|distance|miles|moved?|dates?)\b/ },
@@ -1547,17 +1570,17 @@
     { key: 'address.cityZip', kinds: TEXTISH, notSection: ['education', 'experience'], match: /^(?:city|town) (?:and |or )?(?:zip|postal|post)(?: ?code)?$/ },
     { key: 'address.cityStateZip', kinds: TEXTISH, match: /\bcity (?:and |or )?(?:state|province)(?: (?:or )?province)? (?:and |or )?(?:zip|postal)/ },
     { key: 'address.cityState', kinds: TEXTISH, notSection: ['education', 'experience'], match: /^(?:(?:current|home|your|residence|enter) )*city (?:and |or )?(?:state|province)(?: (?:or |and )?(?:province|region|country))?$/ },
-    { key: 'address.city', kinds: TEXTISH, autocomplete: ['address-level2'], match: /\bcity\b|\btown\b|locality/, exclude: /\bhome ?town\b|ethnic|citizen|school|office|interview|\bcounty\b|\b(?:years?|months?|long|length|time|since|distance|moved?)\b/ },
+    { key: 'address.city', kinds: TEXTISH, autocomplete: ['address-level2'], match: /^location city$|\bcity\b|\btown\b|locality/, exclude: /\bhome ?town\b|ethnic|citizen|school|office|interview|\bcounty\b|\b(?:years?|months?|long|length|time|since|distance|moved?)\b/ },
     { key: 'address.state', kinds: TEXTISH, autocomplete: ['address-level1'], match: /\bstate\b|province|\bregion\b|prefecture/, exclude: /status|statement|licen|country region/ },
     { key: 'address.postalCode', kinds: TEXTISH, autocomplete: ['postal-code'], match: /\bzip\b|postal|post ?code|zip ?code|\bcep\b|\bpin ?code\b|\beircode\b/ },
-    { key: 'address.country', kinds: TEXTISH, autocomplete: ['country', 'country-name'], match: /\bcountry\b/, exclude: /code|phone|dial|citizen|authori|visa|sponsor|other than|outside|birth|passport/ },
-    { key: 'personal.location', kinds: TEXTISH, notSection: ['education', 'experience'], match: /\blocation\b|city (?:and|,)? ?state/, exclude: /preferred|desired|willing|relocat|office|job location|which location|tier|cost|interview/ },
+    { key: 'address.country', kinds: TEXTISH, autocomplete: ['country', 'country-name'], match: /\bcountry\b|^location country$/, exclude: /code|phone|dial|citizen|authori|visa|sponsor|other than|outside|birth|passport/ },
+    { key: 'personal.location', kinds: TEXTISH, notSection: ['education', 'experience'], match: /\blocation\b|city (?:and|,)? ?state/, exclude: /^location (?:country|city)$|preferred|desired|willing|relocat|office|job location|which location|tier|cost|interview/ },
 
     { key: 'links.linkedin', kinds: TEXTISH, match: /linked ?in|^professional profiles?$/ },
     { key: 'links.github', kinds: TEXTISH, match: /git ?hub/ },
     { key: 'links.twitter', kinds: TEXTISH, match: /twitter|^x$|\bx (?:profile|handle|url|com|account)\b/ },
     { key: 'links.portfolio', kinds: TEXTISH, match: /portfolio|dribbble|behance/ },
-    { key: 'links.website', kinds: TEXTISH, types: ['url'], match: /website|personal (?:site|url|page)|\bblog\b|home ?page|^url$|other (?:link|url|website)|^links?$|\blinks?\b$/, exclude: /linked ?in|git ?hub|company|employer|scholar|publication|exchange|video|sample|example|exercise|article|\b(?:position|job|posting|vacancy|opening) (?:web ?site|url|link|home ?page)|\b(?:web ?site|url|link) (?:of|for|to) (?:the |this |your )?(?:position|job|posting|vacancy|opening)\b/ },
+    { key: 'links.website', kinds: TEXTISH, types: ['url'], match: /website|personal (?:site|url|page)|\bblog\b|home ?page|^url$|other (?:link|url|website)|^links?$|\blinks?\b$/, exclude: /linked ?in|git ?hub|company|employer|naukri|scholar|publication|exchange|video|sample|example|exercise|article|\b(?:position|job|posting|vacancy|opening) (?:web ?site|url|link|home ?page)|\b(?:web ?site|url|link) (?:of|for|to) (?:the |this |your )?(?:position|job|posting|vacancy|opening)\b/ },
 
     { key: 'experience.company', kinds: TEXTISH, notSection: ['education'], match: /\bcompanys?\b|employer|organi[sz]ation|\borg\b/, only: ONLY_COMPANY, exclude: /website|url|size|why|hear about|related to|anyone|address|phone|contact|industry|\b(?:type|kind) of/ },
     { key: 'experience.title', kinds: ['text'], notSection: ['education', 'experience'], match: /^(?:professional |profile )?headline$/ },
@@ -1585,9 +1608,9 @@
 
     { key: 'prefs.salaryCurrency', kinds: TEXTISH, match: /salary currency|^currency$/ },
     { key: 'prefs.salaryPeriod', kinds: TEXTISH.concat('radio'), match: /\b(?:salary|pay|compensation|wages?|rate)\b(?: \w+)? (?:type|period|frequency|unit|basis|interval|schedule|time ?frame)\b|^payment (?:period|frequency)$/ },
-    { key: 'prefs.salary', kinds: TEXTISH, match: /salary|compensation|pay (?:expectation|range|requirement)|expected (?:pay|ctc)|desired pay|rate expectation/, exclude: /current|present|previous|last|past|equity|bonus|commission|history|currency|^(?!.*\b(?:desired?|expect\w*|target|minimum|required?|requested|preferred)\b).*\b(?:starting|beginning|ending|final|leaving|highest|earned|drawn|paid)\b/ },
+    { key: 'prefs.salary', kinds: TEXTISH, match: /salary|compensation|financial expectations?|pay (?:expectation|range|requirement)|expected (?:pay|ctc)|desired pay|rate expectation/, exclude: /current|present|previous|last|past|equity|bonus|commission|history|currency|^(?!.*\b(?:desired?|expect\w*|target|minimum|required?|requested|preferred)\b).*\b(?:starting|beginning|ending|final|leaving|highest|earned|drawn|paid)\b/ },
     { key: 'prefs.noticeUnit', kinds: TEXTISH.concat('radio'), match: /^(?:duration|notice(?: period)?) (?:unit|type|period type)s?$/ },
-    { key: 'prefs.notice', kinds: TEXTISH, match: /notice period/, exclude: /comment|compete/ },
+    { key: 'prefs.notice', kinds: TEXTISH, match: /notice period|^notice (?:is )?(?:required|needed)\b/, exclude: /comment|compete/ },
     { key: 'prefs.earliestStart', kinds: TEXTISH, date: true, notSection: ['education', 'experience'], match: /earliest start|available to start|availability date|\bstart date\b|date available|available from/, exclude: /employment start|contract|project|\b(?:current|present|previous|former|prior) (?:job|role|position|employer|company)\b/ },
     { key: 'prefs.relocate', kinds: CHOICE, match: /^(?:willing(?:ness)? to |open to |able to )?relocat(?:e|ion|ing)(?: preference)?$/ },
     { key: 'screening.travelShare', kinds: CHOICE, match: /^(?:(?:percentage|percent|amount|frequency) of )?(?:willing(?:ness)? to |ability to |able to )?travel(?:l?ing)?(?: (?:percentage|percent|preference|availability|amount|frequency|willingness))?$/ },
@@ -1706,17 +1729,17 @@
   const TRANSLATED = {
     'first name': '名|名字|이름|имя|الاسم الأول|שם פרטי|isim|vorname|vornamen|prenom|prenoms|nombre|nombres|primer nombre|primeiro nome|nome|voornaam|voornamen|fornavn|fornamn|etunimi|imie|jmeno|ad|adi',
     'middle name': 'mittlerer name|zweiter vorname|deuxieme prenom|second prenom|segundo nombre|tweede voornaam|secondo nome|segundo nome|nome do meio|mellomnavn|mellemnavn|mellannamn',
-    'last name': '姓|姓氏|성|фамилия|اسم العائلة|الاسم الأخير|שם משפחה|nachname|familienname|zuname|nom|nom de famille|apellido|apellidos|sobrenome|apelido|cognome|achternaam|familienaam|etternavn|efternavn|efternamn|sukunimi|nazwisko|prijmeni|soyad|soyadi',
+    'last name': '姓|姓氏|성|фамилия|اسم العائلة|الاسم الأخير|שם משפחה|nachname|familienname|zuname|nom|nom de famille|apellido|apellidos|sobrenome|apelido|cognome|achternaam|familienaam|etternavn|efternavn|efternamn|sukunimi|nazwisko|prijmeni|soyad|soyadi|primer apellido',
     'full name': '氏名|お名前|姓名|성명|фио|полное имя|الاسم الكامل|vollstandiger name|vor und nachname|vorname und nachname|vor und zuname|nom complet|nom et prenom|prenom et nom|nombre completo|nombre y apellidos|nome completo|nome e cognome|volledige naam|imie i nazwisko|ad soyad',
     'preferred name': '希望名|ニックネーム|rufname|prenom usuel|nom d usage|nombre preferido',
     email: 'メール|メールアドレス|電子メール|電子メールアドレス|eメール|邮箱|电子邮箱|电子邮件|電子郵件|電子信箱|이메일|이메일 주소|электронная почта|эл почта|البريد الإلكتروني|אימייל|דואל|adresse courriel|e mail adresse|email adresse|mail|adresse e mail|adresse email|adresse mail|adresse electronique|courriel|correo|correo electronico|direccion de correo electronico|endereco de e mail|indirizzo e mail|indirizzo email|e mailadres|emailadres|adres e mail|e posta|e post|epost|epostadresse|epostadress|e postadresse|e postadress|mailadresse|e mailadresse|email adres|email adresi|sahkoposti|sahkopostiosoite|direccion de email',
-    phone: '電話|電話番号|携帯電話|携帯番号|电话|电话号码|手机|手机号|手机号码|手機|전화|전화번호|휴대폰|휴대폰 번호|연락처|телефон|номер телефона|мобильный телефон|رقم الهاتف|الهاتف|رقم الجوال|טלפון|telefon|telefonnummer|handynummer|mobilnummer|handy|rufnummer|telephone|numero de telephone|telephone portable|telefono|numero de telefono|telefono movil|movil|celular|telefone|telemovel|numero di telefono|cellulare|telefoonnummer|telefoon|mobiel nummer|mobiel|numer telefonu|puhelinnumero|puhelin|mobil|mobilnr|mobiltelefon|mobiltelefonnummer|mobilfunknummer|mobile telefoon|mobiele telefoon|gsm|gsm nummer|portable|telephone mobile|mobiltlf|matkapuhelin|matkapuhelinnumero|telefono celular|numero de celular|numero de movil|telefono cellulare|numero di cellulare|telefone celular',
+    phone: '電話|電話番号|携帯電話|携帯番号|电话|电话号码|手机|手机号|手机号码|手機|전화|전화번호|휴대폰|휴대폰 번호|연락처|телефон|номер телефона|мобильный телефон|رقم الهاتف|الهاتف|رقم الجوال|טלפון|telefon|telefonnummer|handynummer|mobilnummer|handy|rufnummer|telephone|numero de telephone|telephone portable|telefono|numero de telefono|telefono movil|movil|celular|telefone|telemovel|numero di telefono|cellulare|telefoonnummer|telefoon|mobiel nummer|mobiel|numer telefonu|puhelinnumero|puhelin|mobil|mobilnr|mobiltelefon|mobiltelefonnummer|mobilfunknummer|mobile telefoon|mobiele telefoon|gsm|gsm nummer|portable|telephone mobile|mobiltlf|matkapuhelin|matkapuhelinnumero|telefono celular|numero de celular|numero de movil|telefono cellulare|numero di cellulare|telefone celular|telefon komorkowy|numer telefonu komorkowego|telefono movil',
     'area code': 'vorwahl|ortsvorwahl|netnummer|ddd',
     'phone country code': 'landervorwahl|landesvorwahl|landervorwahlnummer|vorwahl land|landerkennzahl|landeskennzahl|internationale vorwahl|prefijo|prefijo telefonico|prefijo del pais|codigo de pais|codigo pais|indicatif|indicatif telephonique|indicatif pays|indicatif du pays|prefisso internazionale|prefisso del paese|landcode|landnummer|landekode|landkode|codigo do pais|ddi',
     address: '住所|現住所|地址|주소|адрес|العنوان|כתובת|adresse|anschrift|strasse|strasse und hausnummer|strasse hausnummer|strasse nr|direccion|calle|endereco|rua|indirizzo|via|adres|straat|straat en huisnummer|adresse postale|rue|adress',
     'address line 2': 'adresszusatz|adresszeile 2|adressezusatz|complement d adresse|complement adresse|complemento|complemento de direccion|complemento de la direccion|complemento de endereco|complemento do endereco|adresregel 2|complemento indirizzo|dati aggiuntivi indirizzo',
     'house number': 'hausnummer|haus nr|hausnr|huisnummer|huisnr|numero civico|n civico|civico|numero de casa|numero da casa',
-    city: '市区町村|城市|도시|город|المدينة|עיר|stadt|ort|wohnort|ville|ciudad|cidade|localidade|citta|stad|woonplaats|plaats|by|miasto|miejscowosc|kaupunki|sehir|poblacion|municipio|commune|gemeente|comune|poststed|postort',
+    city: '市区町村|城市|도시|город|المدينة|עיר|stadt|ort|wohnort|ville|ciudad|cidade|localidade|citta|stad|woonplaats|plaats|by|miasto|miejscowosc|kaupunki|sehir|poblacion|municipio|commune|gemeente|comune|poststed|postort|var bor du|hvor bor du|hvor bor du henne',
     'postal code': '郵便番号|邮编|邮政编码|우편번호|индекс|почтовый индекс|الرمز البريدي|plz|postleitzahl|code postal|codigo postal|cep|cap|codice postale|kod pocztowy|postnummer|postinumero|posta kodu|postnr|cp|c p',
     'zip and city': 'postnr by|postnr og by|postnummer by|postnummer og by|postnr sted|postnr og sted|postnummer og sted|postnr ort|postnummer ort|postnummer och ort|plz ort|plz und ort|plz wohnort|plz stadt|postleitzahl ort|postleitzahl und ort|code postal ville|code postal et ville|cp ville|cp et ville|codigo postal ciudad|codigo postal y ciudad|codigo postal y poblacion|cp y poblacion|postcode plaats|postcode en plaats|postcode woonplaats|postcode en woonplaats|cap citta|cap e citta|cap localita|codigo postal cidade|codigo postal e cidade|cep cidade|cep e cidade|codigo postal e localidade',
     'city and zip code': 'ort plz|ort und plz|stadt plz|wohnort plz|ville code postal|ville et code postal|ciudad y codigo postal|citta e cap|plaats en postcode|cidade e cep',
@@ -1724,16 +1747,16 @@
     country: '国|国家|國家|국가|страна|البلد|الدولة|מדינה|land|pays|pays de residence|pais|pais de residencia|paese|kraj|maa|ulke|land des wohnsitzes|wohnsitzland',
     state: '都道府県|省|省份|область|регион|bundesland|bundesstaat|us bundesstaat|us staat|bundesland kanton|bundesland region|kanton|provincia|estado|provincie|region|departement|comunidad autonoma',
     resume: '履歴書|レジュメ|职务经历书|職務経歴書|简历|履歷|이력서|резюме|السيرة الذاتية|קורות חיים|lebenslauf|lebenslauf cv|cv lebenslauf|cv curriculum vitae|curriculum vitae|curriculum|curriculo|hoja de vida|zyciorys|votre cv|ihr lebenslauf',
-    'cover letter': 'soknadstekst|personligt brev|personlig brev|ansogning|skriv inn soknadstekst i dette feltet|カバーレター|送付状|求职信|求職信|커버레터|сопроводительное письмо|خطاب التغطية|מכתב מקדים|anschreiben|motivationsschreiben|bewerbungsschreiben|lettre de motivation|carta de presentacion|carta de motivacion|carta de apresentacao|lettera di presentazione|lettera di motivazione|motivatiebrief|sollicitatiebrief|list motywacyjny|personligt brev|motiverad ansokan',
+    'cover letter': 'soknadstekst|personligt brev|personlig brev|ansogning|skriv inn soknadstekst i dette feltet|カバーレター|送付状|求职信|求職信|커버레터|сопроводительное письмо|خطاب التغطية|מכתב מקדים|anschreiben|motivationsschreiben|bewerbungsschreiben|lettre de motivation|carta de presentacion|carta de motivacion|carta de apresentacao|lettera di presentazione|lettera di motivazione|motivatiebrief|sollicitatiebrief|list motywacyjny|personligt brev|motiverad ansokan|texte de motivation',
     'desired salary': '希望年収|希望給与|期望薪资|期望薪資|희망연봉|желаемая зарплата|gehaltsvorstellung|gehaltsvorstellungen|gehaltswunsch|gehaltserwartung|wunschgehalt|jahresgehalt brutto|pretentions salariales|salaire souhaite|remuneration souhaitee|expectativa salarial|expectativas salariales|pretension salarial|pretensao salarial|aspettativa salariale|ral desiderata|salarisindicatie|salariswens|gewenst salaris|oczekiwania finansowe|loneansprak|lohnvorstellung|lohnvorstellungen|bruttojahresgehalt|gewunschtes gehalt|gewunschter lohn|gewunschtes jahresgehalt',
-    'earliest start date': 'nar kan du tiltre stillingen|nar kan du tiltre|nar kan du borja|nar kan du begynne|hvornar kan du starte|hvornar kan du tiltraede|kiedy mozesz zaczac|eintrittsdatum|eintrittstermin|fruhester eintrittstermin|fruhestmoglicher eintrittstermin|fruhestmogliches eintrittsdatum|verfugbar ab|verfugbarkeit|startdatum|date de disponibilite|disponibilite|disponible a partir du|fecha de incorporacion|fecha de disponibilidad|disponibilidad|data de inicio|disponibilidade|data di inizio|disponibilita|beschikbaar vanaf|beschikbaarheid|gewenste startdatum|eintritt|eintritt ab|eintritt per|fruhester eintritt|fruhestmoglicher eintritt|moglicher eintritt|gewunschter eintritt|moglicher eintrittstermin|gewunschter eintrittstermin|mogliches eintrittsdatum|gewunschtes eintrittsdatum|fruhestes eintrittsdatum|fruhestmoglicher beginn|fruhester beginn|moglicher beginn|gewunschter beginn|fruhestmoglicher starttermin|fruhester starttermin|moglicher starttermin|gewunschter starttermin|fruhestmogliches startdatum|gewunschtes startdatum|fruhester arbeitsbeginn|date de debut souhaitee|date d entree souhaitee|date d entree possible|date de prise de poste souhaitee|date de debut possible|fecha de inicio deseada|fecha posible de incorporacion|fecha de incorporacion deseada|gewenste ingangsdatum|mogelijke startdatum|vroegste startdatum|data di inizio desiderata|data di inizio possibile|data de inicio pretendida|data de inicio desejada|data disponivel para inicio',
+    'earliest start date': 'nar kan du tiltre stillingen|nar kan du tiltre|nar kan du borja|nar kan du begynne|hvornar kan du starte|hvornar kan du tiltraede|kiedy mozesz zaczac|eintrittsdatum|eintrittstermin|fruhester eintrittstermin|fruhestmoglicher eintrittstermin|fruhestmogliches eintrittsdatum|verfugbar ab|verfugbarkeit|startdatum|date de disponibilite|disponibilite|disponible a partir du|fecha de incorporacion|fecha de disponibilidad|disponibilidad|data de inicio|disponibilidade|data di inizio|disponibilita|beschikbaar vanaf|beschikbaarheid|gewenste startdatum|eintritt|eintritt ab|eintritt per|fruhester eintritt|fruhestmoglicher eintritt|moglicher eintritt|gewunschter eintritt|moglicher eintrittstermin|gewunschter eintrittstermin|mogliches eintrittsdatum|gewunschtes eintrittsdatum|fruhestes eintrittsdatum|fruhestmoglicher beginn|fruhester beginn|moglicher beginn|gewunschter beginn|fruhestmoglicher starttermin|fruhester starttermin|moglicher starttermin|gewunschter starttermin|fruhestmogliches startdatum|gewunschtes startdatum|fruhester arbeitsbeginn|date de debut souhaitee|date d entree souhaitee|date d entree possible|date de prise de poste souhaitee|date de debut possible|fecha de inicio deseada|fecha posible de incorporacion|fecha de incorporacion deseada|gewenste ingangsdatum|mogelijke startdatum|vroegste startdatum|data di inizio desiderata|data di inizio possibile|data de inicio pretendida|data de inicio desejada|data disponivel para inicio|nar ar du tillganglig|nar er du tilgjengelig|disponibilites|od kiedy mozesz rozpoczac z nami wspolprace|od kiedy mozesz rozpoczac prace|data mozliwego rozpoczecia pracy|kiedy mozesz rozpoczac prace',
     'notice period': 'oppsigelsestid|opsigelsesvarsel|opsigelse|kundigungsfrist|preavis|duree de preavis|periodo de preaviso|preaviso|aviso previo|preavviso|periodo di preavviso|opzegtermijn|okres wypowiedzenia|uppsagningstid',
     nationality: 'staatsangehorigkeit|nationalitat|nationalite|nacionalidad|nacionalidade|nazionalita|nationaliteit|staatsburgerschaft|narodowosc|nationalitaten|staatsangehorigkeiten|nationalites|nacionalidades|nationaliteiten',
-    'years of work experience': 'totalt antall ar arbeidserfaring|antall ar arbeidserfaring|antall ar med arbeidserfaring|antal ars erhvervserfaring|antal ars erfaring|antal ar arbetslivserfarenhet|antal ars arbetslivserfarenhet|anos de experiencia|anos de experiencia profissional|annees d experience|jahre berufserfahrung|berufserfahrung in jahren|jaren werkervaring|aantal jaren werkervaring|anni di esperienza',
-    source: 'hvor sa du stillingen utlyst|var hittade du annonsen|hvor fant du annonsen|hvor fandt du annoncen|hvor fikk du vite om denne stillingen|hvor fikk du vite om stillingen|hvordan fikk du vite om stillingen|hvor har du hort om stillingen|hvor horte du om stillingen|hvordan horte du om stillingen|hvor sa du stillingen|var hittade du tjansten|hur fick du reda pa tjansten|hur hittade du tjansten|quelle|kanal|bewerbungskanal|aufmerksam geworden durch|aufmerksam geworden uber|aufmerksam durch|fuente|bron|fonte',
-    gender: 'geschlecht|genre|sexe|genero|sexo|genere|sesso|geslacht|plec|kon|kjonn|kjoenn|koen|sukupuoli',
+    'years of work experience': 'totalt antall ar arbeidserfaring|antall ar arbeidserfaring|antall ar med arbeidserfaring|antal ars erhvervserfaring|antal ars erfaring|antal ar arbetslivserfarenhet|antal ars arbetslivserfarenhet|anos de experiencia|anos de experiencia profissional|annees d experience|jahre berufserfahrung|berufserfahrung in jahren|jaren werkervaring|aantal jaren werkervaring|anni di esperienza|niveau d experience',
+    source: 'hvor sa du stillingen utlyst|var hittade du annonsen|hvor fant du annonsen|hvor fandt du annoncen|hvor fikk du vite om denne stillingen|hvor fikk du vite om stillingen|hvordan fikk du vite om stillingen|hvor har du hort om stillingen|hvor horte du om stillingen|hvordan horte du om stillingen|hvor sa du stillingen|var hittade du tjansten|hur fick du reda pa tjansten|hur hittade du tjansten|quelle|kanal|bewerbungskanal|aufmerksam geworden durch|aufmerksam geworden uber|aufmerksam durch|fuente|bron|fonte|hur fick du information om tjansten|skad o nas wiesz|skad wiesz o naszej ofercie',
+    gender: 'geschlecht|genre|sexe|genero|sexo|genere|sesso|geslacht|plec|kon|kjonn|kjoenn|koen|sukupuoli|com qual genero voce se identifica|identite de genre|identidade de genero|identidad de genero|geschlechtsidentitat|konsidentitet',
     salutation: 'anrede|civilite|tratamiento|aanhef|titolo di cortesia',
-    website: 'webseite|homepage|site web|sitio web|pagina web|sito web|site internet',
+    website: 'webseite|homepage|site web|sitio web|pagina web|sito web|site internet|url personal|url pessoal|url personnelle',
     linkedin: 'linkedin profil|profil linkedin|perfil de linkedin|perfil do linkedin|profilo linkedin|linkedin profiel',
     company: 'arbetsgivare|arbeidsgiver|arbejdsgiver|firma|pracodawca|nazwa firmy|tyonantaja|nom de lentreprise|nom de l entreprise|nom de la societe|societe|name des unternehmens|firmenname|nombre de la empresa|nome da empresa|nome azienda|nome dellazienda|bedrijfsnaam|naam bedrijf|unternehmen|firma|arbeitgeber|entreprise|employeur|empresa|azienda|bedrijf|werkgever|unternehmensname|nombre de empresa|nombre del empleador',
     'current employer': 'navaerende arbeidsgiver|navaerende arbejdsgiver|nuvarande arbetsgivare|aktueller arbeitgeber|derzeitiger arbeitgeber|jetziger arbeitgeber|momentaner arbeitgeber|gegenwartiger arbeitgeber|aktuelles unternehmen|derzeitiges unternehmen|aktuelle firma|employeur actuel|entreprise actuelle|societe actuelle|empleador actual|empresa actual|huidige werkgever|huidig bedrijf|datore di lavoro attuale|azienda attuale|societa attuale|empregador atual|empresa atual|nome da empresa atual',
@@ -1752,13 +1775,17 @@
   /** Words that mean one thing beside a job or a school and another in the rest of a form. */
   const PART = { start: 'debut|beginn|start|inicio|comienzo|inizio|aanvang', end: 'fin|ende|einde|eind|termino|finalizacion|fine|cierre' };
   const PIECE = { month: 'mois|monat|mes|mese|maand', year: 'annee|jahr|ano|anno|jaar', date: 'date|datum|fecha|data' };
+  /** "Pågående anställning", "Actualmente trabajo aquí", "Emprego atual": the box to tick beside the job of today. */
+  const GOES_ON_ABROAD = /^(?:pagaende anstallning|(?:emprego|trabalho) atual|(?:empleo|trabajo) actual|poste (?:occupe )?actuellement(?: occupe)?|poste occupe actuellement|(?:actualmente )?trabajo aqui(?: actualmente)?|(?:atualmente )?trabalho aqui(?: atualmente)?|je travaille (?:actuellement )?ici(?: actuellement)?|jeg (?:jobber|arbeider|arbejder) (?:her )?(?:fortsatt|fremdeles|stadig|na|nu)(?: her)?|jag (?:arbetar|jobbar) (?:fortfarande |nu )?har(?: fortfarande)?|ich arbeite (?:derzeit|aktuell|noch|momentan) hier|(?:aktuelle|derzeitige) (?:beschaftigung|anstellung)|lavoro attuale|(?:attualmente )?lavoro qui(?: attualmente)?|huidige baan|ik werk hier (?:nog|momenteel)|obecnie (?:tu |tutaj )?pracuje(?: tu| tutaj)?)$/;
   function translateEntry(t, section) {
     if (section === 'experience' && /^(?:titre|titel|titulo|titolo|intitule)(?: (?:du|de|del|der|van) (?:l )?(?:poste|puesto|cargo|stelle|posizione|functie|emploi|lemploi))?$/.test(t)) return 'job title';
     if (section === 'education' && /^(?:titre|titel|titulo|titolo)$/.test(t)) return 'degree';
+    if (section === 'education' && /^centro(?: (?:de estudios|educativo|de formacion))?$/.test(t)) return 'school';
+    if (section === 'experience' && GOES_ON_ABROAD.test(t)) return 'currently working here';
     if (/^(?:von|vom|desde|dal|vanaf|depuis|de)$/.test(t)) return 'start date';
     if (/^(?:bis|hasta|al|tot|jusqua|jusqu a|ate)$/.test(t)) return 'end date';
     for (const [side, ends] of Object.entries(PART)) for (const [piece, words] of Object.entries(PIECE)) if (new RegExp(`^(?:${words})(?: (?:de|du|des|d|di|del|der|van|do))? ?(?:${ends})$|^(?:${ends})s?(?:${words})$`).test(t)) return `${side} ${piece}`;
-    return new RegExp(`^(?:${PART.start})$`).test(t) ? 'start date' : new RegExp(`^(?:${PART.end})$`).test(t) ? 'end date' : '';
+    return new RegExp(`^(?:(?:de|du|d|di|del|da) )?(?:${PART.start})$`).test(t) ? 'start date' : new RegExp(`^(?:(?:de|du|d|di|del|da) )?(?:${PART.end})$`).test(t) ? 'end date' : '';
   }
   const HEARD_ABROAD = /wie (?:sind|bist|haben|hast) (?:sie|du) .{0,40}(?:aufmerksam|erfahren|gefunden)|\b(?:stelle|position|stellenanzeige|unternehmen|uns) (?:\w+ )?aufmerksam (?:geworden|gemacht)\b|\bwurde (?:\w+ ){1,5}aufmerksam\b|\b(?:von|uber) (?:uns|dem unternehmen|ihrem unternehmen|(?:der|dieser|ihrer) (?:stelle|firma)) .{0,40}\berfahren\b|woher kennen|comment avez vous (?:entendu|connu|trouve|decouvert|eu connaissance)|como (?:voce )?(?:nos conocio|conocio|(?:nos )?has conocido|te enteraste|te has enterado|se entero|supiste|ficou sabendo|soube|conheceu)|come (?:hai|ha|sei|e) (?:saputo|conosciuto|trovato|venut[oa] a conoscenza)|hoe (?:heb|ben|bent|heeft) (?:je|u) .{0,30}(?:gehoord|gevonden|terecht)|skad dowiedzial/;
 
@@ -1798,7 +1825,7 @@
     [/\bumzugsbereit(?:schaft)?\b|\bbereit\w*\b.*\b(?:umzuziehen|umzug)\b|\b(?:prete?|dispose[e]?|ouverte?)\b.*\bdemenager\b|\b(?:dispuest[oa]|disponib\w*)\b.*\b(?:cambi\w* de residencia|traslad\w*|reubica\w*|mudar\w*)\b|\bbereid\w*\b.*\bverhui\w+\b|\b(?:dispost[oa]|disponibil\w*)\b.*\btrasferi\w+\b|\b(?:dispost[oa]|disponive\w*|disponibilidade)\b.*\b(?:mudar|mudanca)\b/, 'Are you willing to relocate?'],
     [/^reisebereit(?:schaft)?$|^reisbereidheid$|\b(?:disponib\w*|dispuest[oa]|dispost[oa]|prete?|bereid|bereit) (?:\w+ )?(?:viajar|viagens|viaggiare|trasferte|voyager|deplacements|reizen|reisen)\b/, 'Are you willing to travel?'],
     [/^(?:haben sie |hast du |besteht |liegt )?(?:eine )?schwerbehinderung(?: vorhanden| vor)?$|^schwerbehindert$/, 'Do you have a severe disability?'],
-    [/^(?:tienes|tiene|possui|voce possui|tem|voce tem) (?:alguna |algun tipo de |uma |alguma )?(?:discapacidad|deficiencia)$|\bsituation de handicap\b|^heb (?:je|u) een (?:arbeids)?beperking$|^hai (?:una |qualche )?disabilita$/, 'Do you have a disability?'],
+    [/^(?:tienes|tiene|possui|voce possui|tem|voce tem) (?:alguna |algun tipo de |uma |alguma )?(?:discapacidad|deficiencia)$|\bsituation de handicap\b|^heb (?:je|u) een (?:arbeids)?beperking$|^hai (?:una |qualche )?disabilita$|^(?:voce )?e (?:uma )?pessoa com deficiencia$|^(?:eres|es) una persona con discapacidad$/, 'Do you have a disability?'],
     [/^(?:sind sie |bist du )?volljahrig$|^etes vous majeure?$|^eres mayor de edad$|^es (?:usted )?mayor de edad$|^sei maggiorenne$|^e maior de idade$/, 'Are you at least 18 years old?'],
     // "Aktuell Acme-Mitarbeiter?", "Avez-vous déjà travaillé chez nous ?": only about this company; any other name is another question
     [/^(?:sind sie |bist du |ich bin )?(?:aktuell|derzeit|momentan|zurzeit|bereits|schon)\b.*\b(?:mitarbeiter\w*|angestellte\w*|beschaftigt)\b/, 'Are you currently employed at this company?', true],
@@ -1809,12 +1836,12 @@
   const NOT_ABROAD = /\b(?:nicht|kein\w*|nie|niemals|noch|unter|junger|zwischen|pas|jamais|moins|entre|no|nunca|menos|niet|geen|nooit|jonger|onder|tussen|non|mai|meno|nao)\b/;
   const OUR_COMPANY = /\b(?:uns|unsere[rmns]?|dem unternehmen|der firma|diesem unternehmen|nous|notre|nuestra|nosotros|ons|onze?|noi|nostra|nossa|conosco|esta empresa|questa azienda|deze organisatie)\b|^ich bin bereits mitarbeiter\w*(?: in)?$/;
   /** "Englischkenntnisse", "Niveau d'anglais", "Nivel de inglés": the languages by their names in the languages read here. */
-  const SKILL_IN = /^(?:(?:gute |ihre |deine )?(?:kenntnisse|sprachkenntnisse|sprachniveau|niveau|kennis|beheersing|taalniveau|connaissances?|maitrise|nivel|conocimientos?|dominio|livello|conoscenza|conhecimentos?)(?: (?:in|in der sprache|van het|van|de l|de|d|du|del|della|dell|di|do|da|en|em))? )(\p{L}+)$|^(\p{L}+?)(?: ?sprach)? ?(?:kenntnisse|niveau|kennis)$/u;
+  const SKILL_IN = /^(?:(?:gute |ihre |deine )?(?:kenntnisse|sprachkenntnisse|sprachniveau|niveau|kennis|beheersing|taalniveau|connaissances?|maitrise|nivel|conocimientos?|dominio|livello|conoscenza|conhecimentos?|jezyk|znajomosc(?: jezyka)?)(?: (?:in|in der sprache|van het|van|de l|de|d|du|del|della|dell|di|do|da|en|em))? )(\p{L}+)$|^(\p{L}+?)(?: ?sprach)? ?(?:kenntnisse|niveau|kennis)$/u;
   const SPOKEN = 'en es fr de it pt nl ar zh ja ko hi ur bn pa gu mr ta te ru pl uk cs sk hu ro bg hr sr sl el tr he fa sv no da fi is et lv lt ca vi th id ms sw af'.split(' ');
   const spokenNames = (lang) => { const names = new Intl.DisplayNames([lang], { type: 'language' }); return SPOKEN.map((code) => names.of(code)); };
   let tongues = null;
   function tongue(word) {
-    tongues ??= new Map(['de', 'fr', 'es', 'nl', 'it', 'pt'].flatMap((lang) => spokenNames(lang).map((name, i) => [norm(name), spokenNames('en')[i]])));
+    tongues ??= new Map(['de', 'fr', 'es', 'nl', 'it', 'pt', 'pl'].flatMap((lang) => spokenNames(lang).map((name, i) => [norm(name), spokenNames('en')[i]])));
     return tongues.get(word) ?? tongues.get(word.replace(/^(?:dell|[dl])(?=[aeiouh])/, '')) ?? null;
   }
   /** "Wie lautet Ihre Telefonnummer?", "Quelle est votre adresse ?", "Bitte geben Sie Ihre E-Mail-Adresse ein": the thing itself is left. */
@@ -1830,8 +1857,8 @@
     const link = HAS_ONE.test(t) && TRANSLATION.get(t.replace(HAS_ONE, ''));
     if (/^(?:linkedin|website)$/.test(link)) return link;
     const ordinal = /\b(1[4-9]|2[01])\. ?lebensjahr\b/i.exec(printed); // its number is easily taken for the number of the question
-    if (ordinal && /vollendet$/.test(t) && !NOT_ABROAD.test(t)) return `Are you at least ${ordinal[1]} years old?`;
-    const skill = SKILL_IN.exec(t), spoken = skill && tongue(skill[1] ?? skill[2]);
+    if (ordinal && /vollendet(?: habe)?$/.test(t) && !NOT_ABROAD.test(t)) return `Are you at least ${ordinal[1]} years old?`;
+    const skill = SKILL_IN.exec(thing) ?? SKILL_IN.exec(t), spoken = skill && tongue(skill[1] ?? skill[2]);
     if (spoken) return `${spoken} skills`;
     if (!NOT_ABROAD.test(t)) {
       const age = AGE_ABROAD.exec(t), theirs = norm(company).split(' ').find((w) => w.length > 2);
@@ -1981,7 +2008,7 @@
   const HIGH_SCHOOL = /\bhigh ?school\b|\bsecondary school\b/, LATER_SCHOOL = /\b(?:college|universit\w*|(?:under)?graduate|trade|vocational|technical|highest)\b/;
   /** Is this box, or the part of the form it stands in, about the high school? The last heading that names a kind of school counts. */
   function aboutHighSchool(t, intro) {
-    const line = [t, ...String(intro ?? '').split('\n').slice(1).map(norm).reverse()].find((l) => HIGH_SCHOOL.test(l) || LATER_SCHOOL.test(l)) ?? '';
+    const line = [t, ...String(intro ?? '').split('\n').slice(1).map((l) => norm(l).replace(/\bhigh ?school (?=(?:enter|leave|add|give|only)\b)/g, '')).reverse()].find((l) => HIGH_SCHOOL.test(l) || LATER_SCHOOL.test(l)) ?? '';
     return HIGH_SCHOOL.test(line) && !LATER_SCHOOL.test(line);
   }
   /** Which entry of the job or education list a wording points at; null = the first / the page decides. */
@@ -2131,12 +2158,16 @@
   const TITLE = /^(?:mr|mrs|ms|miss|mx|dr|prof|professor|sir|herr|frau|mme|mlle|monsieur|madame|dhr|mevr|sr|sra)$/;
   const PHONE_KIND = /^(?:home|work|cell|cellular|mobile|business|landline|land line|personal|office|other|fax|main|telephone|pager)(?: ?(?:phone|telephone|number|cell|mobile))?$/;
   const OWN_NAME = /^(?:deutsch|francais|espanol|italiano|portugues|nederlands|polski|svenska|dansk|norsk|suomi|cestina|magyar|romana|turkce|русский|українська|日本語|中文|简体中文|繁體中文|한국어|العربية|עברית|ไทย|tieng viet)\b/;
-  const CAREER = /^(?:(?:your|total|overall) )*(?:work|professional|job) experience$|^(?:berufserfahrung|arbeitserfahrung|berufspraxis|experience professionnelle|experiencia (?:laboral|profesional|profissional)|werkervaring|esperienza (?:lavorativa|professionale))$/;
+  const CAREER = /^(?:(?:your|total|overall) )*(?:work|professional|job) experience$|^(?:berufserfahrung|arbeitserfahrung|berufspraxis|(?:votre |ton )?experience(?: professionnelle)?|experiencia (?:laboral|profesional|profissional)|werkervaring|esperienza (?:lavorativa|professionale))$/;
   const PAY_PERIOD = /^(?:(?:per|an|a|by the) )?(?:hour(?:ly)?|day|daily|week(?:ly)?|bi ?weekly|month(?:ly)?|year(?:ly)?|annual(?:ly)?|annum|salar(?:y|ied))$/;
   /** Lists that say by themselves what they are, whatever is written above them. Returns a key, 'technical', or ''. */
+  /** "Completed / Graduated", "Incomplete / Still Attending": where a course stands. */
+  const SCHOOL_OVER = /^(?:completed?|graduated|awarded|obtained|conferred|finished)\b/, SCHOOL_ON = /\bstill (?:attending|studying|enrolled)\b|^in progress\b|^(?:currently )?(?:attending|enrolled|pursuing|studying)\b|^ongoing\b/;
   function listOf(options, q, section) {
     const list = (options ?? []).map((x) => norm(x)).filter((x) => x && !O.isPlaceholder({ text: x, value: '' }));
     if (list.length < 2) return '';
+    if (/^(?:us |current |your )*work authori[sz]ation(?: status)?$/.test(q.t) && list.some((x) => /\bcitizen\b/.test(x))) return 'workAuth.visaStatus';
+    if (section === 'education' && list.some((x) => SCHOOL_ON.test(x)) && list.some((x) => SCHOOL_OVER.test(x))) return 'education.status';
     if (section === 'experience' && list.every((x) => NOW_OR_THEN.test(x)) && new Set(list.map((x) => !!NOW_OR_THEN.exec(x)[1])).size === 2) return 'experience.current';
     if (list.filter((x) => TITLE.test(x)).length >= Math.max(2, list.length / 2)) return 'personal.salutation';
     if (/\b(?:phone|telephone|number)\b/.test(q.t) && list.every((x) => PHONE_KIND.test(x))) return 'personal.phoneType';
@@ -2149,6 +2180,22 @@
     // The page's own language menu: "English (United States) / Français (Canada)", "Deutsch / English"
     if (/^(?:(?:select|choose|change|site|page|display|interface|preferred|your|current) )*(?:language|sprache|langue|idioma|taal|lingua)\b/.test(q.t) && list.some((x) => OWN_NAME.test(x))) return 'technical';
     return '';
+  }
+
+  /** "How old are you" over "Under 16", "16-17", "18 or older"; "Above or below 18 years old": the one choice that fits everybody of age. */
+  function ageChoice(q, f, F) {
+    const than = /\b(?:above or below|below or above|over or under|under or over|older or younger than|younger or older than) (\d\d)\b/.exec(q.t)?.[1];
+    if (!f.options || (!than && !/^(?:how old are you|(?:what is )?(?:your )?age)$/.test(q.t))) return null;
+    const fits = f.options.filter((o) => o.trim() && !O.isPlaceholder({ text: o, value: '' }) && age(norm(than ? `${o} ${than}` : o), F)?.v === true);
+    return fits.length === 1 ? { status: 'answer', key: 'prefs.over18', answer: make.text(fits[0]), why: '', review: '' } : null;
+  }
+  /** "UG degree", "PG specialization": the bachelor's or the master's among the schools, wherever it stands. */
+  const BY_LEVEL = /^(?:(ug|under ?graduate|bachelors?)|pg|post ?graduate|masters?) (?:(degree|course|qualification)|(speciali[sz]ation|major|stream|branch|discipline|field of study)|(college|university|institut(?:e|ion)|school))(?: name)?$/;
+  function schoolByLevel(q, F, field) {
+    const m = !field.section && !field.options && BY_LEVEL.exec(q.t);
+    if (!m) return null;
+    const index = F.schools.findIndex((e) => Math.floor(O.degreeLevel(e.degree) ?? 0) === (m[1] ? 3 : 4));
+    return index < 0 ? LEAVE('unclear', { key: 'education.degree' }) : done(m[2] ? 'education.degree' : m[3] ? 'education.fieldOfStudy' : 'education.school', F, { index, field });
   }
 
   const LEAVE = (reason, extra) => ({ status: 'leave', reason, ...extra });
@@ -2218,7 +2265,7 @@
   const ENTRY = { experience: true, education: true };
   const NOT_IN_ENTRY = /^(?:prefs\.(?!over18|relocate)|personal\.(?:phone|email|timeZone)|address\.(?!city$|state$|country$)|links\.website$|workAuth\.|today$)/;
   /** … but these are about the applicant and the job they want, also below the last entry with no heading in between. */
-  const OF_TODAY = /\b(?:are|do|will|would) you\b|\b(?:desired|expected|requested) (?:\w+ )?(?:salary|pay|compensation|wages?|rate)\b|\b(?:salary|pay|compensation) expectations?\b|\bhow did you (?:hear|find|learn)\b|\bnotice period\b/;
+  const OF_TODAY = /\b(?:are|do|will|would) you\b|\b(?:desired|expected|requested) (?:\w+ )?(?:salary|pay|compensation|wages?|rate)\b|\b(?:salary|pay|compensation) expectations?\b|\bhow did you (?:hear|find|learn)\b|\bnotice (?:period|required)\b/;
   /** Beside one certificate or language, "Name", "Title" or "Date" are not the applicant's. */
   const LINE = { certification: true, language: true };
   const NOT_IN_LINE = /^(?:experience|education|personal|address|links|today$|prefs\.(?:earliestStart|startDate|salary|notice))/;
@@ -2393,6 +2440,16 @@
     return '';
   }
 
+  /** "Years", "Lakhs" or "M/D/YYYY" is what goes into the box; the question stands above it. */
+  function unlabelled({ label, intro, above }) {
+    const said = String(label ?? '').trim(), part = /^(?:years?|months?|lakhs?|thousands?)$/i.test(said);
+    if (!part && !/^\(?(?:[mdy]{1,4}[/. -]){1,2}[mdy]{2,4}\)?$/i.test(said)) return '';
+    const line = `${intro ?? ''}\n${above ?? ''}`.split('\n').map((l) => l.replace(/[*✱∗]/g, '').trim()).find((l) => l.length > 3 && l !== said && l.length < 160);
+    if (!line) return '';
+    if (!part) return line;
+    if (/^[ym]/i.test(said)) return /\bexperience\b/i.test(line) ? `Total experience (${said})` : '';
+    return /\b(?:ctc|salary|compensation|pay|package)\b/i.test(line) ? `${line} (${said})` : '';
+  }
   function understand(field, ctx) {
     if (field.code) return LEAVE('private'); // whatever its name says: nobody else can read it
     const F = factsOf(ctx);
@@ -2411,11 +2468,30 @@
     if (spelled && spelled !== q.t && words(spelled) <= 3) return understand({ ...field, label: spelled }, ctx);
     // "Position" under "Position You're Applying For" isn't the one they have.
     if (!field.section && q.t === 'position' && String(field.intro ?? '').split('\n').some((l) => APPLYING_FOR.test(norm(l)))) return LEAVE('specific', { key: 'job.title', why: 'Say which one you are applying for' });
+    // One skill with its years beside it: the first one goes in, and how long is for the applicant to say (NEOGOV).
+    if (q.t === 'skill' && field.kind === 'text' && !field.many && F.p.skills?.technical?.length && /name$/i.test(String(field.attrs ?? '').trim().split(/\s+/)[0] ?? '')) return { ...done('skills.technical', F, { field }), answer: make.text(String(F.p.skills.technical[0]?.name ?? F.p.skills.technical[0])) };
+    if (/^(?:years?|months?)$/.test(q.t) && !field.options && /^experience$/im.test(String(field.intro ?? '')) && field.kind === 'text') return { status: 'no-value', key: 'experience.other' };
+    const over = unlabelled(field);
+    if (over) return understand({ ...field, label: over, aria: '', placeholder: '', intro: '' }, ctx);
+    // "Employment dates" twice in one job: the first is the beginning, the second the end.
+    if (ENTRY[field.section] && (field.kind === 'date' || /\b(?:start|end) date\b/.test(field.attrs ?? '')) && (field.nth === 0 || field.nth === 1) && /^(?:employment|work|job|attendance|school)?(?: ?dates?| ?period)(?: of (?:employment|attendance|study))?$/.test(q.t) && /dates|period/.test(q.t)  && /^(?:experience|education)$/.test(field.section)) return done(`${field.section}.${/\bend date\b/.test(field.attrs ?? "") || (field.nth && !/\bstart date\b/.test(field.attrs ?? "")) ? 'endDate' : 'startDate'}`, F, { index: field.sectionIndex ?? 0, field });
+    // The second of two lists for one number: "8 years" and "2 months", "35 lakhs" and "0 thousands".
+    const most = field.options?.length > 5 && field.options.every((o) => /^\d*\D{0,12}$/.test(o)) ? Math.max(...field.options.map((o) => parseInt(o, 10) || 0)) : 0;
+    if (most && most <= 11 && /\bexperience\b/.test(q.all) && /\bmonths?\b/.test(q.all) && !/\byears?\b/.test(q.all) && F.months != null) return { ...done('experience.totalYears', F, { field }), answer: make.number(F.months % 12) };
+    if (most && most < 100 && /\bthousands?\b/.test(q.all) && /\b(?:ctc|salary)\b/.test(q.all) && F.p.preferences?.desiredSalary) { const n = O.digits(String(F.p.preferences.desiredSalary)).replace(/\D/g, ''); if (+n >= 1e5) return { ...done('prefs.salary', F, { field }), answer: make.number(Math.floor((+n % 1e5) / 1000)) }; }
+    // Indian forms: "Course" is the degree where the branch has a box of its own.
+    if (field.section === 'education' && q.t === 'course' && /\bdegree/i.test(field.attrs ?? '')) return done('education.degree', F, { index: field.sectionIndex ?? 0, field });
+    if (field.section === 'experience' && /^date of (?:relieving|leaving)$|^relieving date$/.test(q.t)) return done('experience.endDate', F, { index: field.sectionIndex ?? 0, field });
     const clearer = saidBeside(field, q);
     if (clearer) return understand({ ...field, label: clearer, hint: '' }, ctx);
     if (/^(?:your )?title$/.test(q.t) && !ENTRY[field.section] && ['text', 'textarea'].includes(field.kind)) return LEAVE('unclear', { key: 'personal.salutation' }); // Mr or Dr?
     const again = oneMore(q, F, field);
     if (again) return again;
+    if (field.kind === 'checkbox' && !field.section && F.jobs[0] && GOES_ON_ABROAD.test(q.t)) return done('experience.current', F, { index: 0, field }); // a form for one job
+    if (!field.section && q.t === 'centro' && /\b(?:estudios|formacion|educacion)\b/.test(norm(`${field.above ?? ''} ${field.context ?? ''} ${field.intro ?? ''}`))) return done('education.school', F, { index: 0, field });
+    if (/^available to join\b/.test(q.t) && /\b(?:days?|weeks?|months?)\b/.test(q.all)) return done('prefs.notice', F, { field });
+    if (q.t === 'experience' && !field.options && /\b(?:work ?)?experience(?: in)? years\b/.test(norm(String(field.attrs ?? '').replace(/([a-z])([A-Z])/g, '$1 $2')))) return done('experience.totalYears', F, { field });
+    if (/^notice (?:period )?(?:required|needed) (?:from|by) (?:your |my )?(?:current |present )?employer$/.test(q.t)) return done('prefs.notice', F, { field });
     const english = !field.foreign && field.kind !== 'file' && ((ENTRY[field.section] && translateEntry(q.t, field.section)) || inEnglish(q.main, q.t, q.all, ctx.company, `${field.label}\n${field.above}`));
     if (english) return understand({ ...field, label: `${english}${q.notes.length ? ` (${q.notes.join(', ')})` : ''}`, foreign: q.raw }, ctx);
     const job = ctx.job ?? {};
@@ -2434,6 +2510,29 @@
       return !hit || hit.def.key === 'documents.resume' ? { ...done('documents.resume', F, { score: hit?.score ?? 2 }), reads } : LEAVE('file', { key: hit.def.key });
     }
     if (!q.all && !field.attrs && !field.autocomplete) return { status: 'unknown' };
+    // What one job paid is not what the applicant wants to earn now.
+    if (field.section === 'experience' && /^(?:salary|currency|salary currency|annual salary|compensation)$/.test(q.t)) return { status: 'no-value', key: 'experience.other' };
+    if (field.kind === 'text' && field.type === 'email' && ENTRY[field.section] && words(q.t) <= 2 && /^(?:id[_-])?e-?mail$/i.test(String(field.attrs ?? '').trim().split(/\s+/)[0] ?? '')) return done('personal.email', F, { field: f });
+    if (f.options && /\bsalary\b|\bcompensation\b/.test(q.t) && f.options.filter((o) => /\b(?:dollars?|euros?|pounds?|rupees?|yen|francs?|pesos?|kron[ea]r?|dinars?)\b/i.test(o)).length > 2) return done('prefs.salaryCurrency', F, { field: f });
+    // "country_code" of the address: a list of countries, not of dial codes.
+    if (f.options?.length > 5 && /\bcountry_code\b/.test(field.attrs ?? '') && !/phone|mobile|tel|dial/i.test(`${field.attrs} ${q.all}`) && !f.options.some((o) => /\+\s?\d/.test(o))) return done('address.country', F, { field: f });
+    // "Location (Country)", "Location (City)": two lists for one place.
+    const piece = /^\W*(?:location|residence|address)\s*\(\s*(country|city|state)\s*\)\W*$/i.exec(field.label ?? '')?.[1];
+    if (piece && !field.section) return understand({ ...field, label: piece }, ctx);
+    const aged = ageChoice(q, f, F) ?? schoolByLevel(q, F, f);
+    if (aged) return aged;
+    // Taxed as an employee, or billed by a company of one's own: nobody else can choose that.
+    const kinds = (f.options ?? []).map(norm);
+    if (kinds.some((x) => /^w ?2\b/.test(x)) && kinds.some((x) => /\b1099\b|\bc2c\b|^corp to corp\b/.test(x)) || /^(?:which|what) (?:employment|engagement|contract|tax) (?:types?|terms?) (?:are you open to|do you accept|would you accept|work for you)$/.test(q.t)) return LEAVE('applicant', { key: 'prefs.contract', why: 'W2, 1099 or your own company: only you can choose that' });
+    if (f.options && isYesNoList(f.options)) {
+      if (/^(?:do|have) you (?:have |had )?(?:any )?(?:previous|prior|past)? ?(?:employment|work experience|employers?|jobs?)(?: history| to (?:list|add))?$/.test(q.t) && F.jobs.length) return { status: 'answer', key: 'experience.employed', answer: make.bool(true), why: 'From your work history', review: '' };
+      if (/^are you (?:currently |presently |still )?(?:in|attending|enrolled in|going to) (?:a )?(?:school|college|university)(?: currently| now)?$/.test(q.t) && F.schools.length) return { status: 'answer', key: 'education.current', answer: make.bool(F.schools.some((e) => e.current || !F.finished(e))), why: 'From your education list', review: '' };
+    }
+    if (f.options && /^what is (?:your|the) highest level completed$/.test(q.t)) return done('education.highestDegree', F, { field: f });
+    if (field.section === 'education' && !f.options && /^(?:please )?(?:describe|list|state) (?:your )?(?:course|field|area) of study$/.test(q.t)) return done('education.fieldOfStudy', F, { index: field.sectionIndex ?? 0, field: f });
+    if (!f.options && /^(?:please )?(?:provide|share|include|add) (?:us )?(?:with )?(?:a |the )?(?:link|url) to your (?:\w+ ){0,3}linked ?in\b/.test(q.t)) return done('links.linkedin', F, { field: f });
+    if (!field.section && F.jobs[0] && /^is this (?:your|the applicants) current (?:job|role|position|employer|employment)$/.test(q.t)) return done('experience.current', F, { index: 0, field: f });
+    if (/\bpercentage\b/.test(q.t) && /\b(?:graduation|degree|x|xii|10th|12th|ssc|hsc|ug|pg)\b/.test(q.t)) return LEAVE('unclear', { key: 'education.gpa' }); // the profile knows a grade, no percentage
     // Authored intent beats wording, except for things that are never filled.
     const asked = q.all.replace(AS_SHOWN, '');
     if (isSecret(asked, field.kind) && !/\bpin ?code\b/.test(q.all) && !/\bportfolio\b.*\b(?:link|url|site|website)\b.*\bpassword\b/.test(q.all)) return LEAVE('private');
@@ -2517,8 +2616,8 @@
       if (a.polite && (!isChoice || (f.options && !isYesNoList(f.options)))) a = asks[i] = { ...a, form: ESSAY.test(a.polite) ? 'essay' : 'request', t: a.polite.replace(REQUEST, '') };
       if (a.form === 'consent') continue;
       // "Please describe your salary expectations" is not an essay.
-      const plain = a.form === 'essay' && words(a.t) <= 8 ? infoAsked(a, q, F, f) : null;
-      if (plain && /^prefs\./.test(plain.key ?? '') && plain.key !== 'prefs.source') a = asks[i] = { ...a, form: 'request' };
+      const plain = a.form === 'essay' && words(a.t) <= 10 ? infoAsked(a, q, F, f) : null;
+      if (plain && ((/^prefs\./.test(plain.key ?? '') && (plain.key !== 'prefs.source' || /^(?:please )?(?:tell us|let us know) (?:how|where) you (?:first )?(?:heard|learned|learnt|found)\b/.test(a.t))))) a = asks[i] = { ...a, form: 'request' };
       if (a.form === 'essay') { if (!isChoice || asks.length === 1) return LEAVE('essay'); continue; }
       const others = isChoice ? [] : asks.filter((b) => b !== original && b !== a && !b.cond);
       const sameVerdict = (v) => others.every((b) => b.form === 'yesno' && judge(b.raw, F, env)?.v === v);

@@ -14,7 +14,7 @@
  */
 'use strict';
 
-const { DEFAULT_PROFILE, DEFAULT_SETTINGS, mergeWithDefaults, mergeChanges, computeCompleteness } = globalThis.HasanifySchema;
+const { DEFAULT_PROFILE, DEFAULT_SETTINGS, mergeWithDefaults, mergeChanges, computeCompleteness, keyOf } = globalThis.HasanifySchema;
 const { bindText, bindDate, finish, inWords, today } = globalThis.HasanifyBoxes;
 const ICONS = globalThis.HasanifyIcons;
 
@@ -22,7 +22,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const NO_ANSWER = { ok: false, error: 'That didn’t work. Try again in a moment.' };
 /** A message to the background worker. It never throws: `{ ok: false, error }` instead. */
-const send = (type, extra = {}) => chrome.runtime.sendMessage({ type, ...extra }).then((res) => res ?? NO_ANSWER, () => NO_ANSWER);
+const send = (type, extra = {}) => chrome.runtime.sendMessage({ type, ...(CLIENT && { client: CLIENT }), ...extra }).then((res) => res ?? NO_ANSWER, () => NO_ANSWER);
+let CLIENT = null; // whose profile this page shows: known when `booted`
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 let profile = structuredClone(DEFAULT_PROFILE); // what is shown here
@@ -496,7 +497,7 @@ function bindImportExport() {
     await saveNow();
     const res = await send('hasanify:exportProfile');
     if (!res.ok) { toast(res.error, true); return; }
-    download(JSON.stringify(res.profile, null, 2), 'application/json', 'hasanify-profile.json');
+    download(JSON.stringify(res.profile, null, 2), 'application/json', `hasanify-profile${[res.profile.personal.firstName, res.profile.personal.lastName].map((n) => n && `-${n.replace(/[^\p{L}\p{N}]+/gu, '-')}`).join('')}.json`);
   });
   $('#importBtn').addEventListener('click', () => $('#importFile').click());
   $('#importFile').addEventListener('change', async (e) => {
@@ -539,6 +540,7 @@ const booted = (async function init() {
     $('#reloadBtn').addEventListener('click', () => location.reload());
     await new Promise(() => {}); // this page ends here
   }
+  CLIENT = p.client;
   known = base = mergeWithDefaults(DEFAULT_PROFILE, p.profile);
   profile = structuredClone(base);
   bindSimpleFields();
@@ -555,7 +557,7 @@ const booted = (async function init() {
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if ('hasanify.profile' in changes) refresh();
+    if (keyOf('profile', CLIENT) in changes) refresh();
     if ('hasanify.settings' in changes) refreshSettings();
   });
   // Typed a moment ago, and the tab is closed, or the application comes to the front: it still goes out.

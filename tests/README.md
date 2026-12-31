@@ -8,6 +8,7 @@ npm install
 npm test                                              everything
 FIXTURES=lever,ashby node --test specs/ats.test.mjs   only some pages
 node harness/cli.mjs fixtures/lever/apply.mjs --diag --answers --shot out.png
+HASANIFY_SLOTS=10 node harness/all.mjs out.json --workers 8                     every page, several at once; --failed out.json repeats the ones that failed
 ```
 
 Chrome 137 or newer must be installed (set `CHROME_PATH` if it isn't found). At most 4 Chrome windows run at once on the computer; other runs wait their turn (`HASANIFY_SLOTS` changes that).

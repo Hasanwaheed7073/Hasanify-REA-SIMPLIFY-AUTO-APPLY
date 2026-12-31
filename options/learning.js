@@ -11,7 +11,7 @@
 'use strict';
 
 (() => {
-  const MISSED_KEY = 'hasanify.missed', IGNORED_KEY = 'hasanify.missedIgnored';
+  let MISSED_KEY, IGNORED_KEY; // of the client this page shows
   const { find, fillTemplate } = globalThis.HasanifyRecall;
   let missed = {};
   let ignored = []; // keys. The oldest ones have no row any more, then the key is all that is known of the question
@@ -141,5 +141,5 @@
   });
 
   document.addEventListener('hasanify:profile', render);
-  drawings.push(Promise.all([booted, load()]).then(render));
+  drawings.push(booted.then(() => { MISSED_KEY = keyOf('missed', CLIENT); IGNORED_KEY = keyOf('missedIgnored', CLIENT); return load(); }).then(render));
 })();

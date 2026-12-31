@@ -81,8 +81,9 @@ const save = async (page, kind) => { const b = await page.$(`${KIND[kind].dialog
 /** The applicant: Add, fill in, Save, and again for the second record. */
 const steps = (kind, records) => async (tab, { check, problems }) => {
   for (const [i, record] of records.entries()) {
+    if (!i) await tab.settle({ quiet: 5500 });
     if (i) await act(tab, () => open(tab.page, kind)); // settle() alone would return at once: nothing had happened for a while
-    else await tab.settle({ quiet: 5500 });
+    if (await tab.page.evaluate((key) => Object.keys(window.__answers()).some((k) => k.startsWith(key)), `${kind}.${i}.`)) continue; // Autofill saved it by itself: `expect` looks at what it saved
     await check({ expect: under(`${kind}.form`, record) }, `record ${i + 1}, before Save`);
     if (!(await save(tab.page, kind))) { problems.push(`[record ${i + 1}] could not be saved: ${await tab.page.$$eval('ukg-assistive-message[type=error]', (l) => l.map((n) => n.textContent).join(' '))}`); break; }
   }

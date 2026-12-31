@@ -178,7 +178,7 @@
   const itemsOf = ({ answer, key }) => answer.items ?? (LIST_KEYS.test(key ?? '') && answer.text ? answer.text.split(/\s*,\s*/).filter(Boolean).map((t) => make.text(t)) : null);
 
   /** A plain box that offers places or names while you type. */
-  const offers = (el) => el.matches('[aria-autocomplete], [role="combobox"], [list], .pac-target-input, [class*="autocomplete" i], [class*="typeahead" i]') || /start typing|type to search|search for/i.test(el.placeholder ?? '');
+  const offers = (el) => el.matches('[aria-autocomplete], [role="combobox"], [list], .pac-target-input, [class*="autocomplete" i], [class*="typeahead" i]') || /start typing|type to search|search for|^search \w/i.test(el.placeholder ?? '');
   const refused = (el) => { const v = el.validity; return !!v && (v.patternMismatch || v.typeMismatch || v.badInput || v.stepMismatch || v.rangeOverflow || v.rangeUnderflow); };
 
   /** Type and take one of the suggestions. → the result, or null when the box offers nothing. */
@@ -328,6 +328,11 @@
       if (hit) return hit;
     }
     if (plan.answer.suggest) { await sleep(offers(field.el) ? 500 : 250); got = field.el.isConnected ? field.el.value : got; } // some wipe what wasn't picked
+    // "Select an option from the list": other words stand in the box, but the page doesn't take them.
+    if (got && !field.rich && field.kind === 'text' && offers(field.el)) {
+      await sleep(plan.answer.suggest ? 0 : 350);
+      if (/\b(?:select|choose|pick)\b.*\b(?:list|options?|suggestions?|dropdown)\b/i.test(C.complaintOf(field) ?? '')) { await C.fillText(field, before, { tab: true }); return { status: 'no-option' }; }
+    }
     if (!got) {
       if (el.isConnected && !field.rich && el.value !== before) await C.fillText(field, before);
       return { status: 'failed', why: !made ? '' : amount == null ? TOO_LONG : `The page turns this into ${made}. Please check.` };
@@ -384,10 +389,10 @@
   const takesMany = (field) => !!field.el.multiple || !!C.closest(field.el, '[aria-multiselectable="true"]') || !!C.shellOf(field).querySelector('[class*="multi" i], [aria-multiselectable="true"], [class*="chip" i], [class*="tag" i]') || /[a-z]multi|multi[-_ ]?select/i.test(`${field.el.className} ${C.shellOf(field).className}`);
 
   /** What to type into a list's search box: the answer, its other names, then less of it (lists spell schools and places their own way). */
-  function searchesFor({ text = '', candidates = [] }) {
+  function searchesFor({ text = '', candidates = [], searches = [] }) {
     const whole = text.replace(/^the\s+/i, '').trim();
     const start = whole.split(/\s+(?:at|-|–|—)\s+|\s*[,(/]\s*/i)[0];
-    const all = [text, ...candidates.slice(0, 3), whole, start, start.split(/\s+/).slice(0, 3).join(' ')].map((t) => String(t ?? '').trim());
+    const all = [text, ...searches, ...candidates.slice(0, 3), whole, start, start.split(/\s+/).slice(0, 3).join(' ')].map((t) => String(t ?? '').trim());
     return [...new Set(all)].filter((t) => t.length > 1 && t.length < 80).slice(0, 6);
   }
 
@@ -416,7 +421,9 @@
         if (!rows.length && !found.rows.length && !found.empty && !found.loading && ++silent === (one ? 1 : 2)) return null; // no list, whatever is typed
         answered ||= found.empty || (found.rows.length > 0 && found.sig !== sig);
         sig = found.sig;
-        const hit = best(found.rows, now);
+        let hit = best(found.rows, now);
+        // Eighteen towns are called Austin, and the list shows ten: the others come with scrolling.
+        if (!n && (!hit || hit.score < 72) && found.rows.length >= 8 && now.answer.type === 'place') hit = best(await menu.everything(80, { grows: true }), now) ?? hit;
         if (hit && hit.score >= 72) return hit;
         if (hit && (!top || hit.score > top.score)) { top = hit; query = text; }
       }

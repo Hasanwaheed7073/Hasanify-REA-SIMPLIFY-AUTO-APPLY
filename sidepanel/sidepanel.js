@@ -13,16 +13,18 @@
  */
 'use strict';
 
-const { DEFAULT_SETTINGS, computeCompleteness } = globalThis.HasanifySchema;
+const { DEFAULT_SETTINGS, computeCompleteness, keyOf } = globalThis.HasanifySchema;
 const Address = globalThis.HasanifyAddress;
 const Options = globalThis.HasanifyOptions;
 const Questions = globalThis.HasanifyQuestions;
 const Recall = globalThis.HasanifyRecall;
 const $ = (id) => document.getElementById(id);
-const send = (type, extra = {}) => chrome.runtime.sendMessage({ type, ...extra });
+/** Everything that is asked and saved here is about the client whose details are shown. */
+const send = (type, extra = {}) => chrome.runtime.sendMessage({ type, ...(who && { client: who }), ...extra });
+const stored = (what) => keyOf(what, who);
 
-const STORED = ['hasanify.profile', 'hasanify.settings', 'hasanify.applications'];
-
+let who = null;         // the client: the one the form in front belongs to, else the chosen one
+let showClients = () => {};
 let profile = null;
 let settings = { ...DEFAULT_SETTINGS };
 let apps = [];
@@ -86,8 +88,23 @@ async function resolveTab() {
   windowId ??= (await chrome.windows.getCurrent()).id;
   const [tab] = await chrome.tabs.query({ active: true, windowId });
   if (look !== looks) return; // another tab came to the front meanwhile
+  await turnToClient(tab?.id ?? null);
+  if (look !== looks) return;
   turnTo(tab?.id ?? null, tab?.url ?? '');
   if (tabId != null) readPage(tabId, shown);
+}
+/** Beside a form that was begun for another client, the panel shows that one's details. */
+async function turnToClient(id) {
+  const clients = await send('hasanify:getClients', { tabId: id }).catch(() => null);
+  if (!clients?.ok) return;
+  const next = clients.here ?? clients.active, was = who;
+  if (next !== who) {
+    who = next;
+    await loadAll();
+    if (who !== next) return;
+    if (was) { drawn = ''; pageInfo = entry = null; corrected.clear(); chatTab = undefined; renderCounter(); renderRecent(); showPage(); }
+  }
+  showClients(clients);
 }
 function turnTo(id, url) {
   if (id === tabId && url === shown) return;
@@ -452,10 +469,12 @@ function bindSettings() {
 // Boot + live updates
 // ═══════════════════════════════════════════════════════════════════════════
 async function loadAll() {
-  const [p, s, a] = await Promise.all([send('hasanify:getProfile'), send('hasanify:getSettings'), chrome.storage.local.get('hasanify.applications')]);
+  who ??= (await send('hasanify:getClients')).active;
+  const [p, s, a] = await Promise.all([send('hasanify:getProfile'), send('hasanify:getSettings'), chrome.storage.local.get(stored('applications'))]);
+  if (p.client !== who) return; // another one was chosen meanwhile
   profile = p.profile;
   settings = s.settings;
-  apps = a['hasanify.applications'] ?? [];
+  apps = a[stored('applications')] ?? [];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -712,6 +731,7 @@ function openDashboard(hash) {
   await resolveTab();
   initChat();
 
+  showClients = globalThis.HasanifyClients.switcher($('clients'), { send, tabId: () => tabId, done: lookAgain, add: () => openDashboard('new-client') });
   $('openDashboard').addEventListener('click', () => openDashboard());
   $('editProfile').addEventListener('click', () => openDashboard());
   $('createProfile').addEventListener('click', () => openDashboard('ai'));
@@ -729,13 +749,14 @@ function openDashboard(hash) {
 
   // Keep in sync with the browser and with edits made elsewhere.
   chrome.storage.onChanged.addListener(async (changes, area) => {
-    if (area !== 'local' || !STORED.some((key) => key in changes)) return;
+    if (area === 'local' && 'hasanify.clients' in changes) { lookAgain(); return; }
+    if (area !== 'local' || ![stored('profile'), 'hasanify.settings', stored('applications')].some((key) => key in changes)) return;
     await loadAll();
     renderCounter();
     renderRecent();
     renderSettings();
-    if ('hasanify.profile' in changes) renderProfile();
-    if ('hasanify.applications' in changes) resolveTab().catch(() => {}); // the job in front may be one of them
+    if (stored('profile') in changes) renderProfile();
+    if (stored('applications') in changes) resolveTab().catch(() => {}); // the job in front may be one of them
   });
   chrome.tabs.onActivated.addListener((info) => { if (info.windowId === windowId) lookAgain(); });
   chrome.tabs.onUpdated.addListener((id, change) => { if (id === tabId && (change.status === 'complete' || change.url || change.title)) lookAgain(); });

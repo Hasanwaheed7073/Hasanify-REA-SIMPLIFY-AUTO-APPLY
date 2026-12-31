@@ -419,6 +419,12 @@
   /** A follow-up is due all day long on its day, in the applicant's own calendar, and until it is done. */
   const followUpDue = (app, now = Date.now()) => app.status === 'applied' && !!app.followUpAt && !app.followedUpAt && app.followUpAt <= new Date(now).setHours(23, 59, 59, 999);
 
+  /**
+   * Where something of a client is stored: "profile", "applications", "missed", "file.resume" … Who only applies for
+   * themselves is the first client, and has the plain names.
+   */
+  const keyOf = (what, client = 'first') => `hasanify.${what}${client === 'first' ? '' : `@${client}`}`;
+
   globalThis.HasanifySchema = Object.freeze({
     SCHEMA_VERSION,
     DECLINE,
@@ -434,5 +440,6 @@
     hasFile,
     isNamed,
     fullYear,
+    keyOf,
   });
 })();

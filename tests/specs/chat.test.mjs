@@ -381,6 +381,7 @@ it('two windows: each keeps its talk, and one talk about the same job is the sam
   const again = await chatOf(chrome, tab);
   await last(again, 'ai', /First/);
   assert.deepEqual((await log(again)).map((m) => m.text), ['Question in window 1', 'First reply.']);
+  await chrome.send({ type: 'hasanify:getProfile' }); // opens the tab that sends messages: later, it would come in front of the form
   const twin = await chrome.open({ url: `${ACME}/apply`, html: why('Acme'), keep: true });
   await last(again, 'ai', /First/); // the form of the same job in another tab
   await chrome.send({ type: 'hasanify:chatAsk', tabId: twin.tabId, text: 'Asked elsewhere' });

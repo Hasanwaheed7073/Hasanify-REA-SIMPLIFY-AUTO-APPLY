@@ -245,3 +245,13 @@ input:focus, select:focus { border-color: var(--ink-2); box-shadow: 0 0 0 3px rg
 /* In a small window the conversation needs the room: the buttons say it in short */
 @media (max-height: 680px) { .setup-card > span { display: none; } }
 @media (max-height: 540px) { .setup-card { padding: 0; border: 0; } .setup-card > b { display: none; } }
+
+/* Whose applications are these? (ui/clients.js) */
+.clients[hidden], .clients [hidden] { display: none; }
+.client-row { display: flex; align-items: center; gap: 10px; }
+.client-row span { font: 500 11.5px var(--mono); color: var(--muted); }
+.client-row select { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 4px; background: var(--sheet); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; }
+.client-note { margin: 8px 0 0; padding: 8px 10px; border-left: 2px solid var(--brand); background: var(--brand-soft); font-size: 12.5px; line-height: 1.45; }
+.client-note button { padding: 0; border: 0; background: none; color: var(--brand-ink); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.client-note button + button { margin-left: 8px; }
+.clients { padding: 9px 16px; border-bottom: 1px solid var(--line-2); }

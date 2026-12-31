@@ -13,6 +13,8 @@
     .icon-btn:hover { background: var(--soft); color: var(--ink); }
     .icon-btn svg { width: 17px; height: 17px; }
 
+    .clients { margin: 0 16px; padding: 10px 0; border-bottom: 1px solid var(--line-2); }
+
     /* "hero": the page you're on, as a ruled entry — no gradient */
     .hero { margin: 0 16px; padding: 14px 0 16px; border-bottom: 1px solid var(--line-2); }
     .status { display: inline-flex; align-items: center; gap: 7px; font: 500 11.5px var(--mono); color: var(--ok); }
@@ -69,6 +71,8 @@
     <button class="icon-btn" id="settingsBtn" title="Open dashboard" data-icon-btn="gear"></button>
   </div>
 
+  <div class="clients" id="clients" hidden></div>
+
   <section class="hero">
     <span class="status off" id="status"><i></i><span id="statusText">Checking page…</span></span>
     <h2 id="heroTitle">Autofill your application</h2>
@@ -97,6 +101,7 @@
 
   <script src="../shared/profile-schema.js"></script>
   <script src="../ui/icons.js"></script>
+  <script src="../ui/clients.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -154,7 +154,7 @@ export default [
   },
   {
     name: 'Kula — starts by itself when "fill on known job boards" is on',
-    url: url(48590), ...changed, auto: true, expect: contact,
+    url: url(48590), ...changed, auto: true, expect: contact, longest: 50000, // two jobs and two schools, each looked up on a slow server
     human: (p) => person(p),
   },
 ];

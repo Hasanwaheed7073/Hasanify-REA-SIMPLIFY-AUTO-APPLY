@@ -35,7 +35,7 @@ export async function runFixture(chrome, fx, { keepOpen = false, human = false }
       return { problems: [...compare(await tab.answers(), fx), ...tab.errors], tab, answers: await tab.answers() };
     }
     if (fx.before) await fx.before(tab);
-    if (fx.auto) { await tab.waitForRun(); await tab.settle(); } else await tab.fill();
+    if (fx.auto) { await tab.waitForRun(); await tab.settle({ timeout: fx.longest ?? 30000 }); } else await tab.fill();
     const check = async (spec, label = '') => { problems.push(...compare(await tab.answers(), spec).map((p) => (label ? `[${label}] ${p}` : p))); };
     if (fx.steps) await fx.steps(tab, { check, problems });
     await check(fx, fx.steps ? 'end' : '');

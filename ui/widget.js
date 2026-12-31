@@ -126,6 +126,7 @@
     .job { padding: 12px 0 12px; border-bottom: 1px solid var(--line-2); margin-bottom: 12px; }
     .chip { display: inline-flex; align-items: center; gap: 6px; font: 500 11px var(--mono); color: var(--brand); }
     .chip::before { content: ""; width: 6px; height: 6px; border-radius: 1px; background: currentColor; }
+    .job .client { float: right; max-width: 60%; padding: 1px 7px; border-radius: 3px; background: var(--brand-soft); color: var(--brand-ink); font-size: 12px; }
     .job .title { margin-top: 3px; font: 600 16px/1.25 var(--serif); color: var(--ink); }
     .job .meta { margin-top: 2px; color: var(--muted); font-size: 12px; }
 
@@ -331,6 +332,7 @@
 
           <div class="job">
             <span class="chip" data-ref="ats"></span>
+            <b class="client hidden" data-ref="client"></b>
             <div class="title" data-ref="title"></div>
             <div class="meta" data-ref="detected"></div>
           </div>
@@ -583,6 +585,9 @@
     function draw() {
       const now = report();
       ref('ats').textContent = main().about().ats || engine.about().ats || 'Job application';
+      const client = engine.clientName();
+      ref('client').textContent = client ? `For ${client}` : '';
+      ref('client').classList.toggle('hidden', !client);
       ref('title').textContent = title();
       ref('detected').textContent = now.detected ? `${now.detected} field${now.detected === 1 ? '' : 's'} recognized on this page` : 'Scanning page…';
 

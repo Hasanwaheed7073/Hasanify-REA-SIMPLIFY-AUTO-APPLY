@@ -1761,4 +1761,36 @@ export const TABLE = {
     ['Ben je gerechtigd om in Nederland te werken?', ['Ja', 'Nee'], BLANK],
     ['Welk niveau Nederlands beheers je?', ['Moedertaal', 'C2', 'C1', 'B2', 'B1', 'A2', 'A1'], BLANK],
   ],
+
+  'more labels in other languages': [
+    ['URL personal', 'text', 'https://jordan.example.com'], ['Primer apellido', 'text', 'Testwell'], ['Segundo apellido', 'text', BLANK], ['Telefon komórkowy', 'text', /5125550143$/],
+    ['Var bor du?', 'text', /Austin/], ['När är du tillgänglig?', 'text', '2027-03-15', { type: 'date' }], ['Data możliwego rozpoczęcia pracy', 'text', '2027-03-15', { type: 'date' }],
+    ['Skąd o nas wiesz?', ['Z polecenia', 'Ogłoszenie o pracę (LinkedIn)'], 'Ogłoszenie o pracę (LinkedIn)'], ['Hur fick du information om tjänsten?', ['Arbetsförmedlingen', 'LinkedIn', 'Annat'], 'LinkedIn'],
+    ['Język angielski', ['C2 - Biegły', 'C1 - Zaawansowany', 'B2 - Ponad Średniozaawansowany', 'A1 - Początkujący'], 'C2 - Biegły'], ['Język niemiecki', ['C2 - Biegły', 'A1 - Początkujący'], BLANK],
+    ['Qual é o seu nível de inglês?', ['Básico', 'Intermediário', 'Avançado', 'Fluente', 'Nativo'], ['Nativo', 'Fluente']],
+    ['Com qual gênero você se identifica?', ['Feminino', 'Masculino', 'Não binário'], 'Feminino'], ['Identité de genre', ['Femme', 'Homme', 'Ne souhaite pas répondre'], 'Femme'],
+    ['Você é uma pessoa com deficiência?', ['Sim', 'Não', 'Prefiro não informar'], 'Não'],
+    ['Texte de motivation', 'textarea', /^Dear Hiring Team/], ['Niveau d’expérience', ['Débutant', '3 à 5 ans', '6 à 10 ans', 'Plus de 10 ans'], '6 à 10 ans'], ['Années d’expérience', ['1 an d’expérience', '8 ans d’expérience'], '8 ans d’expérience'],
+    ['Niveau d’études', ['Bac', 'Licence (bac +3)', 'Master, Diplôme d’ingénieur ou équivalent (bac +5)'], 'Master, Diplôme d’ingénieur ou équivalent (bac +5)'],
+    ['Vilken är din högsta avslutade utbildning?', ['Gymnasium', 'Kandidatexamen', 'Masterexamen', 'Doktorsexamen'], 'Masterexamen'],
+    ['Emprego atual', ['Sim', 'Não'], 'Sim', { section: 'experience', sectionIndex: 0 }], ['Pågående anställning', ['Ja', 'Nej'], 'Nej', { section: 'experience', sectionIndex: 1 }], ['Centro', 'text', 'University of Texas at Austin', { section: 'education', sectionIndex: 0 }],
+  ],
+
+  'units, ages and levels': [
+    ['Desired salary (in thousands of USD)', 'text', '110'], ['UG degree', 'text', 'Bachelor of Science'], ['PG specialization', 'text', 'Statistics'], ['Percentage in graduation', 'text', BLANK], ['Naukri profile link', 'text', BLANK],
+    ['How old are you', ['Under the age of 16', 'Between 16-17 years old', '18 years of age or older'], '18 years of age or older'], ['How old are you?', ['18-24', '25-34', '35 or older'], BLANK], ['How old are you?', 'text', BLANK],
+    ['Above or Below 18 Years Old:', ['Above', 'Below'], 'Above'], ['Is this your current job?', ['Yes', 'No'], 'Yes'], ['Veteran status', ['Protected Veteran', 'Non-Protected Veteran', 'Non-Veteran'], 'Non-Veteran'],
+    ['Qualification Status', ['Completed / Graduated', 'Incomplete / Qualification Not Earned', 'Incomplete / Still Attending'], 'Completed / Graduated', { section: 'education', sectionIndex: 0 }],
+    ['Dates of Employment From', 'text', '2021-03-01', { type: 'date', section: 'experience', sectionIndex: 0 }], ['Notice Required from Current Employer:', 'text', '2 weeks'], ['Letter of Interest', 'textarea', /^Dear Hiring Team/],
+    ['Provide a link to your LinkedIn profile or personal website', 'text', /linkedin\.com/], ['Please tell us how you heard about this position.', 'textarea', 'LinkedIn'], ['e.g. +1-555-555-5555', 'text', /5125550143$/],
+  ],
+
+  'one question over two boxes, and boxes without a question of their own': [
+    ['Employment dates', 'text', '2018-06-01', { type: 'date', section: 'experience', sectionIndex: 1, nth: 0, attrs: ' start date' }], ['Employment dates', 'text', '2021-02-01', { type: 'date', section: 'experience', sectionIndex: 1, nth: 1, attrs: ' end date' }],
+    ['M/D/YYYY', 'text', /2027/, { intro: 'M/D/YYYY\nWhat date are you available to start?' }],
+    ['Total Experience (Months)', Array.from({ length: 12 }, (_, i) => String(i)), '5'],
+    ['Course', 'text', 'Master of Science', { section: 'education', sectionIndex: 0, attrs: 'EducationDetails[0].degree degree_0' }], ['Date of Relieving', 'text', '2021-02-01', { type: 'date', section: 'experience', sectionIndex: 1 }],
+    ['Salary', 'text', BLANK, { section: 'experience', sectionIndex: 0 }], ['Skill', 'text', 'SQL', { attrs: 'skillName skillName' }], ['Years', 'text', BLANK, { intro: 'Experience\nSkills' }],
+    ['Location (Country)', ['Canada', 'United States', 'Germany'], 'United States'], ['What are your financial expectations?', 'text', /110,?000/],
+  ],
 };

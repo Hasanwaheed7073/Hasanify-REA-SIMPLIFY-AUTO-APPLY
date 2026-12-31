@@ -67,28 +67,29 @@
   const sameEmployer = (a, b) => nameOf(a) === nameOf(b);
   const isGeneral = ({ job, form }) => !job && !form;
   /** The talk that belongs beside this page: about this job, or the one of this tab where nobody knows whose form it is. */
-  function talkFor(all, page, tabId) {
+  function talkFor(everyones, page, tabId, client) {
+    const all = everyones.filter((t) => (t.client ?? client) === client); // what was said about one client is no help, and no business, of another
     if (isGeneral(page)) return all.find((t) => t.general) ?? null;
     const others = all.filter((t) => !t.general && Address.same(t.url, page.url) !== false), ours = page.company ? others.filter((t) => t.company && sameEmployer(t.company, page.company)) : [];
     return ours.find((t) => Address.same(t.url, page.url)) ?? ours[0] ?? others.find((t) => t.tab === tabId && (!t.company || !page.company)) ?? null;
   }
   /** Used now, beside this page. */
-  const touch = (talk, page, tabId) => Object.assign(talk, { company: page.company || talk.company || '', url: page.url || talk.url || '', tab: tabId, general: isGeneral(page), at: Date.now(), error: '' });
+  const touch = (talk, page, tabId, client) => Object.assign(talk, { client, company: page.company || talk.company || '', url: page.url || talk.url || '', tab: tabId, general: isGeneral(page), at: Date.now(), error: '' });
 
   const INTERRUPTED = 'The answer was interrupted. Press Retry to ask again.';
   /** For the panel: this page, and the talk about it. */
-  async function get({ tabId }, focus) {
+  async function get({ tabId, client }, focus) {
     const page = await look(tabId, focus), { here, job, title, company, url } = page;
     const chat = await change((all) => {
-      const talk = talkFor(all, page, tabId);
+      const talk = talkFor(all, page, tabId, client);
       if (talk?.waiting && !running.has(talk.waiting)) Object.assign(talk, { waiting: '', error: INTERRUPTED });
       return talk;
     });
     return { ok: true, page: { here, job, title, company, url }, chat: chat && { id: chat.id, waiting: !!chat.waiting, error: chat.error, messages: chat.messages } };
   }
-  async function clear({ tabId }) {
+  async function clear({ tabId, client }) {
     const page = await look(tabId);
-    await change((all) => { for (let t; (t = talkFor(all, page, tabId));) all.splice(all.indexOf(t), 1); });
+    await change((all) => { for (let t; (t = talkFor(all, page, tabId, client));) all.splice(all.indexOf(t), 1); });
     return { ok: true };
   }
 
@@ -171,8 +172,8 @@
    * The last turn of a talk gets its answer. `more`: the last reply goes on where it broke off.
    * What is there already stays until there is something better.
    */
-  async function answer({ id, token, messages }, page, more) {
-    const at = messages.findLastIndex((m) => m.role === 'user'), { content: request, asked } = messages[at], half = more ? whole(messages.at(-1).content) : null, question = tellable(asked), profile = await getProfile();
+  async function answer({ id, token, messages, client }, page, more) {
+    const at = messages.findLastIndex((m) => m.role === 'user'), { content: request, asked } = messages[at], half = more ? whole(messages.at(-1).content) : null, question = tellable(asked), profile = await getProfile(client);
     const before = more ? [...messages.slice(0, -1), { ...messages.at(-1), content: half[0] }] : messages.slice(0, at);
     const wish = more ? `Your last reply broke off. Go on with what comes after “${half[0].slice(-120)}”. Write only the rest: no introduction, and nothing that is already there.` : request;
     let res;
@@ -195,12 +196,12 @@
     running.add(token);
     try {
       const talk = await change((all) => {
-        const known = talkFor(all, page, msg.tabId), talk = known ?? { id: crypto.randomUUID(), messages: [] };
+        const known = talkFor(all, page, msg.tabId, msg.client), talk = known ?? { id: crypto.randomUUID(), messages: [] };
         const hint = known?.waiting && running.has(known.waiting) ? 'Wait for the answer first.' : begin(talk, page);
         if (hint) return { hint };
-        touch(talk, page, msg.tabId).waiting = token;
+        touch(talk, page, msg.tabId, msg.client).waiting = token;
         if (!known) all.push(talk);
-        return { id: talk.id, token, messages: structuredClone(talk.messages) };
+        return { id: talk.id, token, client: msg.client, messages: structuredClone(talk.messages) };
       });
       return talk.hint ? { ok: false, hint: talk.hint } : await answer(talk, page, more);
     } finally { running.delete(token); }
@@ -216,21 +217,21 @@
   const goOn = (msg, focus) => start(msg, focus, (talk) => (talk.messages.at(-1)?.cut ? '' : 'There is nothing to go on with.'), true);
 
   /** One message to paste into claude.ai or chatgpt.com: the applicant's own subscription answers it. No key needed, and nothing is sent from here. */
-  async function handoff({ messages = [], tabId, usePage, anyway }, focus) {
+  async function handoff({ messages = [], tabId, usePage, anyway, client }, focus) {
     const at = messages.findLastIndex((m) => m.role === 'user' && String(m.content ?? '').trim());
     if (at < 0) return { ok: false, error: 'Type your question first.' };
     const { content, asked: then } = messages[at], page = await look(tabId, focus, { read: usePage, anyway }), asked = then === undefined ? page.asked : then, hint = whyNot(content, asked);
     if (hint) return { ok: false, hint };
     const before = turnsOf(messages.slice(0, at)).map((m) => `${m.role === 'user' ? 'Me' : 'You'}: ${quoted(m.content)}`).join('\n\n');
-    return { ok: true, prompt: [HANDED_OVER, before && `OUR CONVERSATION SO FAR:\n${before}`, lastTurn(content, tellable(asked), page, await getProfile())].filter(Boolean).join('\n\n') };
+    return { ok: true, prompt: [HANDED_OVER, before && `OUR CONVERSATION SO FAR:\n${before}`, lastTurn(content, tellable(asked), page, await getProfile(client))].filter(Boolean).join('\n\n') };
   }
   /** What was asked elsewhere belongs to the talk as well. */
-  async function note({ tabId, text, note: content }, focus) {
+  async function note({ tabId, text, note: content, client }, focus) {
     const page = await look(tabId, focus);
     await change((all) => {
-      let talk = talkFor(all, page, tabId);
+      let talk = talkFor(all, page, tabId, client);
       if (!talk) all.push(talk = { id: crypto.randomUUID(), waiting: '', messages: [] });
-      touch(talk, page, tabId);
+      touch(talk, page, tabId, client);
       if (text) talk.messages.push({ role: 'user', content: String(text), asked: page.asked });
       talk.messages.push({ role: 'note', content: String(content) });
     });

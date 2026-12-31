@@ -16,6 +16,16 @@
         <span>Hasanify</span>
       </div>
 
+      <div class="clients" id="clients">
+        <label class="client-row"><span>Client</span><select id="clientList"></select></label>
+        <form id="clientForm" hidden>
+          <input id="clientName" aria-label="Name of the new client" placeholder="First and last name" autocomplete="off" required />
+          <button class="btn btn-sm btn-primary" type="submit">Add</button>
+          <button class="btn btn-sm" type="button" id="clientCancel">Cancel</button>
+        </form>
+        <div class="client-acts"><button type="button" id="clientAdd" title="Apply for somebody else, with their own profile, resume and applications">+ Add a client</button><button type="button" id="clientRemove" hidden>Remove</button></div>
+      </div>
+
       <div class="completeness">
         <div class="ring" id="ring" data-v="0%" style="--size:52px"></div>
         <div>
@@ -597,9 +607,11 @@
   <script src="../shared/questions.js"></script>
   <script src="../shared/recall.js"></script>
   <script src="../ui/icons.js"></script>
+  <script src="../ui/clients.js"></script>
   <script src="reply.js"></script>
   <script src="boxes.js"></script>
   <script src="options.js"></script>
+  <script src="clients.js"></script>
   <script src="ai-builder.js"></script>
   <script src="learning.js"></script>
   <script src="ai-settings.js"></script>

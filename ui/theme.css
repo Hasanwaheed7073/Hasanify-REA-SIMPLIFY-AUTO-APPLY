@@ -133,3 +133,12 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .toast svg { width: 15px; height: 15px; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Whose applications are these? (ui/clients.js) */
+.clients[hidden], .clients [hidden] { display: none; }
+.client-row { display: flex; align-items: center; gap: 10px; }
+.client-row span { font: 500 11.5px var(--mono); color: var(--muted); }
+.client-row select { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 4px; background: var(--sheet); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; }
+.client-note { margin: 8px 0 0; padding: 8px 10px; border-left: 2px solid var(--brand); background: var(--brand-soft); font-size: 12.5px; line-height: 1.45; }
+.client-note button { padding: 0; border: 0; background: none; color: var(--brand-ink); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.client-note button + button { margin-left: 8px; }

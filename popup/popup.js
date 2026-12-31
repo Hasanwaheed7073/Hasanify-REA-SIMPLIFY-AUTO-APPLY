@@ -14,6 +14,7 @@ const send = (type, extra = {}) => chrome.runtime.sendMessage({ type, ...extra }
 let tabId = null;
 let windowId = null; // looked up ahead of time: the side panel may only be opened in the same moment as the click
 let empty = false;   // no profile yet
+let showClients = () => {};
 
 const openDashboard = () => { chrome.runtime.openOptionsPage(); window.close(); };
 const say = (words) => { $('heroSub').textContent = words; };
@@ -55,8 +56,10 @@ async function init() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tab?.id ?? null;
   windowId = tab?.windowId ?? null;
+  showClients = globalThis.HasanifyClients.switcher($('clients'), { send, tabId: () => tabId, done: () => location.reload(), add: () => { chrome.tabs.create({ url: chrome.runtime.getURL('options/options.html#new-client') }); window.close(); } });
+  send('hasanify:getClients', { tabId }).then(showClients);
   const page = send('hasanify:tabStatus', { tabId });
-  const [{ profile }, { settings }, commands] = await Promise.all([send('hasanify:getProfile'), send('hasanify:getSettings'), chrome.commands.getAll()]);
+  const [{ profile }, { settings }, commands] = await Promise.all([send('hasanify:getProfile', { tabId }), send('hasanify:getSettings'), chrome.commands.getAll()]);
   showProfile(profile);
   $('shortcut').textContent = commands.find((c) => c.name === 'open-quick-copy')?.shortcut ?? ''; // theirs, if they changed it
   for (const input of document.querySelectorAll('[data-setting]')) {

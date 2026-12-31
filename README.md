@@ -5,6 +5,7 @@ A Manifest V3 browser extension that autofills job applications — Workday, Gre
 ## Features
 
 - **One-click autofill** from the toolbar popup, the floating on-page assistant, the right-click menu, or `Alt+Shift+F`.
+- **Client profiles**: one profile per client, each with its own resume, cover letter, saved answers and applications. Switch client in the popup, the side panel or the dashboard; the on-page assistant shows who a form is for, and a form that was started for one client stays with that client.
 - **Heuristic field matching**: reads `name`/`id`/`autocomplete`/`aria-*`/placeholder, `<label>`s, nearby text and section context (Education vs. Experience, "Work Experience 2") to classify ~60 field types.
 - **Framework-safe injection**: native value setters plus `input`/`change`/`blur` events, real click sequences for radios, checkboxes and custom dropdowns (react-select, Workday listboxes), `DataTransfer` file uploads.
 - **Dates and calendars**: typed, picked from a calendar or split over several boxes, and always read back to make sure the site understood the right day.
@@ -57,6 +58,7 @@ A Manifest V3 browser extension that autofills job applications — Workday, Gre
 | `options/` | Profile dashboard and what its boxes take (`boxes.js`), AI profile builder and reading an AI's reply (`reply.js`), applications tracker (`tracker.js`), site reliability (`sites.js`) |
 | `sidepanel/` | Quick access side panel (counter, autofill, save application, click-to-copy profile) |
 | `popup/` | Toolbar popup |
+| `ui/clients.js`, `options/clients.js` | The client switcher; adding, renaming and removing clients in the dashboard |
 | `ui/theme.css`, `ui/icons.js`, `icons/` | Shared styles, icons, extension icons |
 
 ## Privacy

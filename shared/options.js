@@ -126,6 +126,7 @@
     if ((m = /(\d+(?:\.\d+)?)\s*(?:years?|yrs?|months?|weeks?|days?)?\s*(?:or (?:less|earlier|fewer|below|before|under)|and (?:below|under|earlier))/.exec(t))) return { lo: -Infinity, hi: +m[1] };
     if ((m = /(?:up to|max(?:imum)?(?: of)?|within|≤)\s*(\d+(?:\.\d+)?)/.exec(t))) return { lo: -Infinity, hi: +m[1] };
     if ((m = /(?:less than|under|fewer than|below|before|<)\s*(\d+(?:\.\d+)?)/.exec(t))) return { lo: -Infinity, hi: +m[1], below: true };
+    if ((m = /^(\d+(?:\.\d+)?) (?:years?|yrs?|ans?|anos?|jahre?n?|ann[oi]|jaar|ar|lat)\b\D{0,24}$/.exec(t))) return { lo: +m[1], hi: +m[1] };
     if ((m = /^[^\d]{0,12}(\d+(?:\.\d+)?)\D{0,12}$/.exec(t))) return { lo: +m[1], hi: +m[1] };
     return null;
   }
@@ -141,8 +142,8 @@
     return n > r.hi && n < r.hi + 1 && r.hi < 60 ? 80 : 0; // 5.5 years → "3-5"
   }
 
-  const UNIT_DAYS = [[/\b(?:days?|tage?n?|jours?|dias?|giorn[oi]|dage?n?)\b/, 1], [/\b(?:weeks?|wks?|wochen?|semaines?|semanas?|settiman[ae]|weken|veck\w+|uk?ger)\b/, 7], [/\b(?:months?|mos?|monate?n?|mois|mes(?:es)?|mes[ei]|maand(?:en)?|manader|maneder)\b/, 30], [/\b(?:years?|yrs?|jahre?n?|annees?|ans|anos?|ann[oi]|jaar|jaren)\b/, 365]];
-  const COUNTED = /(\d+(?:\.\d+)?)[\s-]*(?:day|week|wk|month|year|yr|tag|woche|monat|jahr|jour|semaine|mois|annee|ans\b|dia|semana|mes|ano|giorn|settiman|ann[oi]\b|dag|weke|maand|jaar|jare)/;
+  const UNIT_DAYS = [[/\b(?:days?|tage?n?|jours?|dias?|giorn[oi]|dage?n?)\b/, 1], [/\b(?:weeks?|wks?|wochen?|semaines?|semanas?|settiman[ae]|weken|veck\w+|uk?ger|tydzien|tygodni\w*)\b/, 7], [/\b(?:months?|mos?|monate?n?|mois|mes(?:es)?|mes[ei]|maand(?:en)?|manader|maneder|miesiac\w*|miesiec\w*)\b/, 30], [/\b(?:years?|yrs?|jahre?n?|annees?|ans|anos?|ann[oi]|jaar|jaren)\b/, 365]];
+  const COUNTED = /(\d+(?:\.\d+)?)[\s-]*(?:day|week|wk|month|year|yr|tag|woche|monat|jahr|jour|semaine|mois|annee|ans\b|dia|semana|mes|ano|giorn|settiman|ann[oi]\b|dag|weke|maand|jaar|jare|tydz|tygod|miesi)/;
   const JUST_ONE = /\b(?:an?|eine?[nr]?|une?|un[ao]|een) (?:week|month|year|woche|monat|jahr|semaine|mois|semana|mes|settimana|mese|maand)\b/;
   /** Days in the unit a text names ("in weeks" → 7), or undefined. */
   const durationUnit = (text) => UNIT_DAYS.find(([rx]) => rx.test(norm(text)))?.[1];
@@ -378,7 +379,7 @@
     const a = Places.resolveAddress(address);
     const c = Places.byIso(a.iso2);
     const score = (o, level, kind) => {
-      const t = String(o.text);
+      const t = String(o.text).replace(/\b(?:undefined|null),?\s*/g, ''); // "Austin, undefined, Texas" (Traffit)
       const plain = stripNotes(t).trim() || t;
       const lands = level !== 'city' && level !== 'state' && kind !== 'state'; // in a list of states "IN" is Indiana, not India
       const named = lands ? Places.country(t) ?? Places.country(plain) : null;
@@ -395,7 +396,7 @@
       if (negated) return inside === false ? 70 : 0;
       if (inside !== true) return 0;
       const f = Places.fold(t);
-      if (a.city && hasWord(f, a.city)) return 97;
+      if (a.city && hasWord(f, a.city)) return new RegExp(`^${escapeRx(norm(a.city))} county\\b`).test(n) ? 90 : 97; // "Austin County" is another place
       const state = a.state ? Places.find(t).some((p) => p.kind === 'state' && p.state === a.state) : a.stateName && hasWord(f, a.stateName);
       if (state) return 94;
       return /\b(another|other|different) (state|province|region|city)/.test(n) ? 78 : Places.find(t).some((p) => p.kind === 'country') ? 82 : 72;
@@ -483,6 +484,8 @@
       type: 'veteran', value: cls, text: isYes ? 'Yes' : 'No',
       select: (opts) => {
         const says = opts.map((o) => ({ i: o.i, cls: veteranOption(o.text), text: o.text })).filter((s) => !['protected', 'unprotected', 'yes', 'served'].includes(s.cls) || !notTheirService(s.text, home));
+        // "Non-Veteran" beside "Non-Protected Veteran": the second is a veteran after all.
+        if (says.some((s) => s.cls === 'none')) for (const s of says) if (/^(?:a )?non protected veterans?$|\bi (?:have |had )?served in the military\b/.test(norm(s.text))) s.cls = 'unprotected';
         for (const c of order) {
           // "Vietnam era", "Recently separated", "Disabled veteran": which one, only they know. A single "I am a veteran" is clear.
           const hit = c === 'served' ? only(says.filter((s) => s.cls === c)) : says.find((s) => s.cls === c);
@@ -592,11 +595,11 @@
   /** Degrees by level: 1 school · 1.5 vocational or unfinished college · 2 associate · 3 bachelor · 3.5 postgraduate diploma · 4 master · 5 professional doctorate · 6 PhD. "Master" alone needs its "of", "in" or "degree": a master electrician and a scrum master have none. */
   const DEGREES = [
     [0.5, /\b(?:less than|below|some|no|without|not completed|(?:did|have|has) not (?:complete|finish|graduate)\w*)(?: \w+){0,2} (?:high ?school|secondary)\b/],
-    [6, /\b(?:phd|dphil|edd|dba|dnp|psyd|scd|drph|doctorate|doctoral|dr (?:rer|phil|ing)|doctors?(?= degree| of|$))\b|^promotion$/],
+    [6, /\b(?:phd|dphil|edd|dba|dnp|psyd|scd|drph|doctorate|doctoral|dr (?:rer|phil|ing)|doctors?(?= degree| of|$)|doktorsexamen|doktorgrad)\b|^promotion$/],
     [5, /\b(?:jd|juris doctor(?:ate)?|md|medical doctor|pharmd|dds|dmd|dvm|doctor of (?:medicine|laws?|dental|dentistry|pharmacy|veterinary|osteopath\w*)|professional degree)\b/],
-    [4, /\b(?:masters|master(?= (?:of|in|en|degree|level|abschluss|studium|studiengang|program\w*)\b)|(?<!\b(?:scrum|web|yard|quarter|station|post|head|toast) )master$|mba|msc|ms|ma|mtech|meng|mphil|med|mcom|mca|llm|mfa|mph|msw|msn|mpa|mpp|mres|mha|m arch|post ?graduate|graduate (?:degree|level)|advanced degree|maestria|maitrise|mestrado|magister|diplom|staatsexamen|laurea magistrale)\b/],
+    [4, /\b(?:masters|master(?= (?:of|in|en|degree|level|abschluss|studium|studiengang|program\w*)\b)|(?<!\b(?:scrum|web|yard|quarter|station|post|head|toast) )master$|mba|msc|ms|ma|mtech|meng|mphil|med|mcom|mca|llm|mfa|mph|msw|msn|mpa|mpp|mres|mha|m arch|post ?graduate|graduate (?:degree|level)|advanced degree|maestria|maitrise|mestrado|magister|diplom|staatsexamen|laurea magistrale|masterexamen|magisterexamen|mastergrad|kandidatgrad)\b/],
     [3.5, /\b(?:pgce|pg ?dip\w*|pgdm|(?:post ?)?graduate (?:diploma|certificate))\b/],
-    [3, /\b(?:bachelors?|bsc|bs|ba|btech|beng|bba|bcom|bca|bed|bfa|bsn|bsw|b arch|bpharm|mbbs|bds|llb|under ?graduate|(?:some|attended|incomplete) (?:post ?)?graduate|(?:college|university) (?:degree|graduate)|(?:4|four) year (?:degree|college)|licence|licenciatura|baccalaureate degree|laurea)\b/],
+    [3, /\b(?:bachelors?|bsc|bs|ba|btech|beng|bba|bcom|bca|bed|bfa|bsn|bsw|b arch|bpharm|mbbs|bds|llb|under ?graduate|(?:some|attended|incomplete) (?:post ?)?graduate|(?:college|university) (?:degree|graduate)|(?:4|four) year (?:degree|college)|licence|licenciatura|baccalaureate degree|laurea|kandidatexamen|bachelorgrad)\b/],
     [2, /\b(?:associates?|aas|(?:2|two) year (?:degree|college)|foundation degree|hnd|higher national diploma)\b/],
     [1.5, /\b(?:(?:some|attended|incomplete)(?: \w+)? (?:college|university)|(?:coding )?bootcamp|vocational|trade|technical (?:school|certificate|diploma)|apprenticeship|certificat\w*|diploma (?:in|of)|(?:berufs)?ausbildung|\w*meister\w*)\b/],
     [1, /\b(?:high ?school|secondary|ged|hssc|a levels?|matric\w*|intermediate|\w*abitur|\w*hochschulreife|international baccalaureate|baccalaureat|gcses?|realschul\w*|hauptschul\w*|diploma)\b/],
@@ -642,17 +645,20 @@
     const mine = degreeKinds(value);
     const likely = mine.length ? mine.flatMap((k) => COUNTS_AS[k] ?? []) : [FIELD_KINDS.find(([, rx]) => rx.test(norm(field)))?.[0]].filter(Boolean);
     return {
-      type: 'degree', value, level, text: value,
+      type: 'degree', value, level, text: value, searches: [{ 1: 'High School', 2: 'Associate', 3: 'Bachelor', 4: 'Master', 6: 'Doctor' }[level]].filter(Boolean),
       select: (opts) => {
         const named = text(value).select(opts);
         if (named && named.score >= 85) return named;
         if (level == null) return named;
-        const levels = opts.map((o) => ({ i: o.i, l: degreeLevel(o.text), all: degreeLevels(o.text), t: norm(o.text), kinds: degreeKinds(o.text) })).filter((o) => o.l != null);
+        const levels = opts.map((o) => ({ i: o.i, l: degreeLevel(o.text), all: degreeLevels(o.text), t: norm(o.text), kinds: degreeKinds(o.text) })).map((o) => ({ ...o, l: o.l ?? (o.all.length ? Math.max(...o.all) : null) })).filter((o) => o.l != null);
         // My kind of degree, else any degree of that level ("Masters/MBA" is one), else the kind my field is taught as. Never "Master of Arts" for a Master of Science.
         const rank = (o) => (o.kinds.some((k) => mine.includes(k)) ? 3 : !o.kinds.length || /\b(?:masters?|bachelors?)\b(?! of\b)/.test(o.t) ? 2 : o.kinds.some((k) => likely.includes(k)) ? 1 : 0) + (o.l === level ? 0.5 : 0);
         const same = levels.filter((o) => o.l === level || o.all.includes(level)).map((o) => ({ ...o, rank: rank(o) })).sort((a, b) => b.rank - a.rank || a.i - b.i);
         if (same[0]?.rank >= 1) return { i: same[0].i, score: 88, review: same[0].rank < 2 ? 'Chosen from your field of study' : '' };
         if (same.length) return same.length === 1 ? { i: same[0].i, score: 72, review: 'Closest degree in this list' } : null;
+        // "High school or less" / "College": the second stands for every degree above school.
+        const college = level >= 2 && opts.length <= 4 && opts.find((o) => /^(?:college|university|college university|higher education)$/.test(norm(o.text)));
+        if (college) return { i: college.i, score: 85 };
         const below = levels.filter((o) => o.l < level && o.l > 0).sort((a, b) => b.l - a.l)[0];
         return below && levels.length > 2 ? { i: below.i, score: 65, review: 'Closest level in this list' } : null;
       },

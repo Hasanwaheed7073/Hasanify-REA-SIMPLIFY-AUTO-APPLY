@@ -11,6 +11,13 @@
 .brand { display: flex; align-items: center; gap: 10px; font-family: var(--serif); font-weight: 600; font-size: 21px; letter-spacing: -.01em; }
 .brand img { border-radius: 4px; }
 
+.clients { padding: 10px 0 12px; border-top: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2); }
+.clients form { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.clients form input { flex: 1 1 100%; min-width: 0; }
+.client-acts { display: flex; gap: 14px; margin-top: 6px; }
+.client-acts button { padding: 2px 0; border: 0; background: none; color: var(--brand); font: 600 12px var(--font); cursor: pointer; }
+.client-acts button:hover { text-decoration: underline; text-underline-offset: 3px; }
+#clientRemove { margin-left: auto; color: var(--muted); }
 .completeness { display: flex; align-items: center; gap: 12px; padding: 12px 0 14px; border-bottom: 1px solid var(--line-2); }
 .completeness b { display: block; font-size: 13px; }
 .completeness span { display: block; font-size: 12px; color: var(--muted); line-height: 1.4; margin-top: 1px; }
@@ -238,7 +245,7 @@
 .toast button:hover { background: var(--paper); color: var(--ink); }
 
 /* The profile couldn't be read: nothing of an empty one is shown */
-.failed, [data-failed] .main > :not(.failed), [data-failed] .completeness, [data-failed] .nav, [data-failed] .save-state { display: none; }
+.failed, [data-failed] .main > :not(.failed), [data-failed] .clients, [data-failed] .completeness, [data-failed] .nav, [data-failed] .save-state { display: none; }
 [data-failed] .failed { display: block; }
 
 @media (max-width: 900px) {

@@ -69,7 +69,7 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const now = () => performance.now();
   const log = (...args) => CONFIG.DEBUG && console.debug('[hasanify]', ...args);
-  const send = (message) => { try { return chrome.runtime.sendMessage(message); } catch (err) { return Promise.reject(err); } };
+  const send = (message) => { try { return chrome.runtime.sendMessage(state.client ? { client: state.client, ...message } : message); } catch (err) { return Promise.reject(err); } };
   const tell = (message) => send(message).catch(() => {});
   const isGone = (err) => /Extension context invalidated/i.test(String(err));
 
@@ -78,6 +78,7 @@
     profile: null, formCountry: '',
     settings: null,
     companies: [],               // employers of earlier applications
+    client: null, clientName: '', // whose profile it is
     siteNote: null,              // what earlier visits taught about this site
     armed: false,
     asked: '',                   // the page on which the applicant pressed Autofill (or an earlier page of this tab)
@@ -572,7 +573,7 @@
 
   /** Never answered from memory, whatever was saved. */
   const NEVER = new Set(['private', 'technical', 'someone else', 'consent']);
-  const ASSUMED = ['Yes', 'No'];
+  const ASSUMED = ['Yes', 'No'], ASSUMED_YEARS = ["Moins d'un an", ...Array.from({ length: 40 }, (_, i) => `${i + 1} ans d'expérience`)];
 
   const SEVERAL = /\b(?:all (?:that|which) appl(?:y|ies)|all applicable|one or more|as many as|(?:select|choose|pick) (?:multiple|several)|hold (?:down )?(?:the )?(?:ctrl|control|cmd|command))\b|\bmehrfach|\bmehrere\b|\bplusieurs\b|\bvari(?:as|os)\b|\bmeerdere\b/i;
   function byRules(rec, options = rec.words.options ?? rec.choices) {
@@ -586,6 +587,7 @@
     if (!options && (w.kind === 'listbox' || w.kind === 'combobox') && (plan.status === 'unknown' || plan.reason === 'unclear')) {
       const guess = Q.plan({ ...field, options: ASSUMED }, ctx);
       if (guess.status === 'answer' && guess.answer.type === 'bool') plan = { ...guess, assumed: true };
+      else if (/\b(?:experience|expérience|erfahrung|experiencia|esperienza)\b/i.test(question) && question.length < 30) { const years = Q.plan({ ...field, options: ASSUMED_YEARS }, ctx); if (years.status === 'answer' && years.key === 'experience.totalYears') plan = { ...years, assumed: true }; }
     }
     if (w.kind === 'file' || !question || plan.reason === 'private' || plan.reason === 'technical') return plan;
 
@@ -860,7 +862,7 @@
     /** Whose job is written there? The employer or school decides; among several jobs of one employer the title. A title the applicant wrote has to fit as well. */
     const owner = ({ names, typed }) => {
       const [name, title] = strong.map((key) => names.find((x) => x.key === key)), free = mine.map((e, i) => i).filter((i) => !used.has(i));
-      const by = name ? fit(free, strong[0], name.value) : free, right = title ? fit(by, strong[1], title.value) : by;
+      const by = name ? fit(free, strong[0], name.value) : free, right = !title ? by : fit(by, strong[1], title.value).filter((i) => name || kind !== 'experience' || by.length < 2 || ` ${norm(says(mine[i], strong[1]))} `.includes(` ${norm(title.value)} `)); // "Lead Data Analyst" alone doesn't mean the old job as "Data Analyst"
       if (!name && new Set(right.map((i) => norm(says(mine[i], strong[0])))).size > 1) return typed ? -1 : right[0]; // the same title at two employers
       return right[0] ?? (typed && title ? -1 : name && by[0]) ?? -1;
     };
@@ -872,7 +874,8 @@
       const known = (names.length ? names : g.rows).find((r) => r.entry != null)?.entry;
       const typed = said.filter(({ key, rec }) => (rec.edited || isWriting(rec)) && (key === strong[0] || !rec.everFilled)); // a title of ours that they corrected is still the title of that job
       g.waits = isBeingNamed({ part: g });
-      if (!g.waits && typed.length) Object.assign(g, { names: typed, typed: true }); else if (known != null && !used.has(known)) settled(g, known); else Object.assign(g, { names: said });
+      const beside = typed.length && !typed.some((x) => x.key === strong[0]) ? said.filter((x) => x.key === strong[0] && x.rec.entry == null) : []; // the employer already stood there when the page came: it says more than their title
+      if (!g.waits && typed.length) Object.assign(g, { names: [...beside, ...typed], typed: true }); else if (known != null && !used.has(known)) settled(g, known); else Object.assign(g, { names: said });
     }
     for (const g of groups) if (g.entry == null && !g.waits && g.names.length) { settled(g, owner(g)); if (wasDeleted(kind, g.entry)) Memory.remove('closed', `${kind}#${g.entry}`); } // it is there again
     for (const n of finished(used)) used.add(n);
@@ -954,14 +957,25 @@
     for (let node = C.parentOf(btn), i = 0; node && i < 9 && node !== document.body; node = C.parentOf(node), i++) {
       if (among && among.root !== node && C.contains(node, among.root)) return among;
       const name = C.oneLine(node.getAttribute?.('aria-label') ?? '') || (node.getAttribute?.('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map((id) => C.oneLine(document.getElementById(id)?.textContent)).join(' ');
+      // "Education [+ Add]": the name stands right before the button, and is no heading (hiBob, Kula)
+      const row = i < 3 && !node.querySelector('input:not([type="hidden"]), textarea, select') && node.querySelectorAll('button, [role="button"]').length <= 1 ? C.oneLine(node.textContent).replace(ADD, ' ').replace(/[*+]/g, ' ').trim() : '';
+      if (row && row.length <= 40 && !own && C.sectionNamed(row)) return { kind: C.sectionNamed(row), root: node.parentElement ?? node };
       const heads = [name, ...[...node.querySelectorAll(HEADINGS)].filter((h) => C.rendered(h) && h.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).map((h) => C.wordsOf(h))].filter((t) => t && t.length <= 60);
       const kinds = heads.map((t) => C.sectionNamed(t)).filter(Boolean);
       if (own) { root = node; if (kinds.includes(own) || i >= 3) return { kind: own, root }; continue; }
       if (kinds.length) return { kind: kinds.at(-1), root: node };
-      if (heads.length && i > 1 && heads.some((t) => t.length > 3)) return among; // under a heading of something else
+      if (heads.length && i > 1 && heads.some((t) => t.length > 3)) return among ?? sectionUnder(btn); // under a heading of something else
     }
     if (among) return among;
-    return own ? { kind: own, root: root ?? C.parentOf(btn) } : null;
+    return own ? { kind: own, root: root ?? C.parentOf(btn) } : sectionUnder(btn);
+  }
+  function sectionUnder(btn) {
+    // No heading at all, but the list it stands under is known: every question around it is about a job (TalentLyft).
+    for (let node = C.parentOf(btn), i = 0; node && i < 5; node = C.parentOf(node), i++) {
+      const rows = connected().filter((r) => C.contains(node, r.field.el)), kind = rows[0]?.words.section;
+      if (rows.length) return ENTRY_KINDS.includes(kind) && rows.every((r) => r.words.section === kind) ? { kind, root: node } : null;
+    }
+    return null;
   }
 
   function addButton(kind) {
@@ -977,7 +991,8 @@
   }
 
   const ONGOING = /\b(?:present|current|now|today|ongoing|heute|aktuell|actuel|actualidad|actual|presente|heden)\b/;
-  const openEntries = (kind) => new Set(connected().filter((r) => r.words.section === kind && r.entry != null).map((r) => r.entry));
+  const openEntries = (kind) => new Set(connected().filter((r) => r.words.section === kind && r.entry != null && !(OF_ALL.test(r.plan.key ?? '') || (r.part && r.part.rows.some((x) => OF_ALL.test(x.plan.key ?? '')) && !r.part.rows.some(isNaming)))).map((r) => r.entry));
+  const OF_ALL = /^experience\.totalYears$/; // "Experience: 8 years 2 months" above the list is no job in it
   /**
    * Entries that are finished: the page only shows them as text. A name alone proves nothing: it may stand in a help text, or belong to another job at the
    * same employer. The title or the dates stand in the same block, or a button to edit it. What is `open` (in boxes) may repeat its name in a heading.
@@ -1050,7 +1065,7 @@
   /** Press a button, and wait for what comes of it: a moment, or up to 15 s while the site shows that it is still at it. → what `came` says */
   async function pressAndWait(btn, came) {
     const turning = wheels(), from = now();
-    C.press(btn);
+    C.press(btn, { sends: !Page.saysSubmit(sayOf(btn)) });
     for (let until = from + 2500; now() < until;) {
       await sleep(100);
       const out = came();
@@ -1193,7 +1208,7 @@
     for (let i = 0; box && i < 5 && !btn && box !== document.body; box = C.parentOf(box), i++) {
       if (here.some((r) => !mine.includes(r) && C.contains(box, r.field.el)) || holdsAdd(box)) break;
       btn = C.buttons(box).find((b) => !isOurs(b) && C.visible(b) && saves(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true') ?? null;
-      if (box.localName === 'form') break; // what stands outside of it belongs to something else
+      if (box.localName === 'form' && C.buttons(box).some((b) => !isOurs(b) && C.visible(b))) break; // what stands outside of it belongs to something else
     }
     if (!btn) return false;
     if (hasGaps(mine)) return false; // the applicant has to finish it
@@ -1242,9 +1257,11 @@
   }
   /** The profile and everything else that filling needs. */
   async function loadContext() {
-    const res = await send({ type: 'hasanify:getContext', ...here() });
+    const res = await send({ type: 'hasanify:getContext', ...here(), ...(state.armed && state.client && { held: state.client }) });
     if (!res?.ok) throw new Error(res?.error ?? 'Failed to load profile');
     const profile = mergeWithDefaults(DEFAULT_PROFILE, res.profile);
+    state.client = res.client; // whose profile this is: what comes from this page is stored with them
+    state.clientName = res.clientName ?? '';
     state.profile = { ...profile, experience: Q.newestFirst(profile.experience), education: Q.newestFirst(profile.education) }; // the order every form asks for
     state.companies = res.companies ?? [];
     takeContext(res);
@@ -1340,12 +1357,15 @@
     return false;
   }
 
+  /** What a site puts into a box nobody has answered. */
+  const NOT_YET = /^(?:unknown|not available|not specified|not set|0)$/;
   /** May a value that is already there be replaced? Not when it is the applicant's; yes when the site only guessed. */
   function mayReplace(rec) {
     if (rec.returned) return false;         // filled before the page was loaded again, and changed since
     if (rec.plan.how === 'ai') return rec.ours != null; // a guess never takes the place of anything else
     if (rec.ours != null || state.settings.overwriteExisting) return true;
     if (rec.plan.how === 'similar') return false;
+    if (NOT_YET.test(norm(C.read(rec.field))) && !rec.touch && (CHOICE.has(rec.field.kind) || /^prefs\.(?:salary|notice)$/.test(rec.plan.key ?? ''))) return true;
     const { el } = rec.field;               // a list without "Select…" shows its first row: nobody chose that
     if (rec.field.kind === 'select' && !el.multiple && el.selectedIndex === 0 && !el.options[0]?.defaultSelected && !el.disabled) return true;
     if (!rec.first) return true;            // it turned up after the resume: read from it, less exactly than the profile
@@ -1431,7 +1451,16 @@
   /** They used the page while this was being filled ('interrupted': once more in a moment), or all the time ('later'). */
   const isUndone = (status) => status === 'later' || status === 'interrupted';
   /** Fill one record with this plan, whatever is in it. → 'later' or 'interrupted' when the applicant is using the page */
+  /** Some pages attach the calendar a moment after the box is there. What was typed before that, the calendar can't read (Manatal). */
+  async function calendarSoon({ field }) {
+    const { el } = field;
+    if (field.kind !== 'text' || !/date-?(?:time-?)?(?:picker|field)|flatpickr/i.test(el.className)) return;
+    const attached = () => /\b(?:flatpickr-input|hasDatepicker)\b/.test(el.className);
+    for (let i = 0; i < 10 && el.isConnected && !attached(); i++) await sleep(60);
+    if (attached() && el.readOnly) field.kind = 'calendar';
+  }
   async function put(rec, plan, help = helpFor(rec)) {
+    await calendarSoon(rec);
     const before = C.read(rec.field), out = await working(rec, () => Filler.fill(rec.field, plan, help));
     log(out.status, plan.key, `${rec.words.label} ← ${plan.answer?.text ?? plan.answer?.type}`);
     if (isUndone(out.status)) { rec.unfinished = true; look(rec); return out.status; }
@@ -1441,6 +1470,8 @@
     if (redrawn) { state.records.delete(rec.field.el); rec.field = Object.assign(out.field, { words: rec.words }); state.records.set(out.field.el, rec); owners.set(out.field.el, rec); rec.sign = signOf(rec.field); }
     if (rec.edited) return settle(rec, 'skipped-user'); // the applicant was faster
     if (redrawn && out.status === 'filled' && !out.value) { out.status = 'failed'; rec.again = true; } // drawn anew while it was filled: once more
+    // The site's resume reader answered just as the box was left: its words stand there now, not ours (Zwayam).
+    if (out.status === 'filled' && rec.field.kind === 'text' && out.value && plan.answer?.text && state.resumeAt && now() - state.resumeAt < 25000 && READ_FROM_RESUME.test(plan.key ?? '') && plan.answer.type === 'place' && !norm(plan.answer.text).split(' ').some((w) => ` ${norm(out.value)} `.includes(` ${w} `)) && !rec.takenOver) { rec.takenOver = true; out.status = 'failed'; rec.again = true; }
     const used = rec.plan = out.plan ?? plan; // the choices of a list may have changed what is asked
     if (out.status === 'left') { rec.choices = rec.offered; return leave(rec, C.read(rec.field)); }
     if (out.status === 'filled' && CHOICE.has(rec.field.kind)) state.chosen = { rec, at: now() };
@@ -1908,7 +1939,8 @@
 
   /** Every upload place. `pending`: it waits for the applicant; an optional cover letter does so only for people who write each one themselves. */
   function getUploads() {
-    return [...connected(), ...state.gone.filter((r) => r.upload?.done && r.page === pageKey())].filter((r) => r.upload).map((r) => {
+    const here = connected().filter((r) => r.upload), isSameFile = (r) => here.some((h) => h.upload.isFile && h.upload.kind === r.upload.kind && isAttached(h) && (h.upload.fileName === r.upload.fileName || h.field.el.files?.[0]?.name === r.upload.fileName)); // the box was drawn anew with the file in it
+    return [...here, ...state.gone.filter((r) => r.upload?.done && r.page === pageKey() && !isSameFile(r))].filter((r) => r.upload).map((r) => {
       const there = r.field.el.isConnected, done = !there ? r.upload.done : r.upload.isFile ? isAttached(r) : !!C.read(r.field), u = r.upload;
       return { ...u, rid: r.id, there, done, pending: !done && (u.required || u.kind === 'resume' || (u.kind === 'coverLetter' && state.settings?.coverLetterMode === 'manual')) };
     });
@@ -2645,7 +2677,7 @@
       rows.push({
         id: rec.learn?.id ?? null, rid: rec.id, label: label || 'Unlabeled field',
         reason: corrected ? 'You changed this' : review ? rec.review : reasonOf(rec), review: !!review, value: review ? C.read(rec.field).slice(0, 80) : '',
-        required: rec.words.required, answered, learn: learn ? { status: learn.status, answer: learn.answer } : null, learnable: isUseful(rec), problem: RETRY.has(rec.status),
+        required: rec.words.required || rec.plan.key === 'prefs.contract', answered, learn: learn ? { status: learn.status, answer: learn.answer } : null, learnable: isUseful(rec), problem: RETRY.has(rec.status),
       });
     }
     rows.push(...entryNotes());
@@ -2970,6 +3002,7 @@
     getSummary,
     getSettings: () => state.settings,
     getProfile: () => state.profile,
+    clientName: () => state.clientName,
     isKnownAts,
     setArmed: async (v) => { if (v && !(await aboutFrame()).mine) return; if (v) state.asked = pageKey(); setArmed(v); followOn(); if (v) scheduleRun(); emit('armed', { armed: state.armed }); },
     attachToUpload,
